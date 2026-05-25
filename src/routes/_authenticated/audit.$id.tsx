@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useParams } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 import { toast } from "sonner";
 import { ArrowLeft, Copy, Loader2, Play } from "lucide-react";
 import { db } from "@/lib/supabase";
@@ -169,7 +169,7 @@ function AuditDetailPage() {
           <div>
             <div className="text-xs text-slate-500">Período</div>
             <div className="text-slate-200">
-              {format(new Date(job.periodo_ini), "dd/MM/yyyy")} - {format(new Date(job.periodo_fim), "dd/MM/yyyy")}
+              {format(parseISO(job.periodo_ini), "dd/MM/yyyy")} - {format(parseISO(job.periodo_fim), "dd/MM/yyyy")}
             </div>
           </div>
           <div>

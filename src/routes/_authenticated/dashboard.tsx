@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { formatDistanceToNow, format } from "date-fns";
+import { formatDistanceToNow, format, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { db, supabase, STORAGE_BUCKET } from "@/lib/supabase";
 import { formatCnpj, friendlyError, statusBadgeClass, statusLabel } from "@/lib/format";
@@ -182,7 +182,7 @@ function DashboardPage() {
                     <TableCell className="font-mono text-sm text-slate-200">{formatCnpj(j.cnpj)}</TableCell>
                     <TableCell className="text-slate-100">{j.razao_social}</TableCell>
                     <TableCell className="text-slate-300">
-                      {format(new Date(j.periodo_ini), "dd/MM/yyyy")} - {format(new Date(j.periodo_fim), "dd/MM/yyyy")}
+                      {format(parseISO(j.periodo_ini), "dd/MM/yyyy")} - {format(parseISO(j.periodo_fim), "dd/MM/yyyy")}
                     </TableCell>
                     <TableCell>
                       <Badge className={statusBadgeClass(j.status)}>{statusLabel(j.status)}</Badge>
