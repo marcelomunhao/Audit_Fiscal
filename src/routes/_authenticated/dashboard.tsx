@@ -141,7 +141,7 @@ function DashboardPage() {
             ) : (
               <Trash className="mr-2 h-4 w-4" />
             )}
-            Limpar órfãos
+            Limpar Cache
           </Button>
           <Button asChild className="bg-blue-600 hover:bg-blue-500">
             <Link to="/audit/new"><Plus className="mr-2 h-4 w-4" /> Nova auditoria</Link>
