@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
+import { fetchProfile } from "@/auth/AuthProvider";
 import { friendlyError } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -83,8 +84,14 @@ function LoginForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
   const onSubmit = async (values: LoginValues) => {
     setLoading(true);
     try {
-      const { error } = await supabase.auth.signInWithPassword(values);
+      const { data, error } = await supabase.auth.signInWithPassword(values);
       if (error) throw error;
+      // Usuários pendentes/rejeitados ficam na tela de aguardo
+      const profile = data.user ? await fetchProfile(data.user.id) : null;
+      if (profile && profile.status !== "aprovado") {
+        navigate({ to: "/aguardando-aprovacao" });
+        return;
+      }
       navigate({ to: "/dashboard" });
     } catch (e) {
       toast.error(friendlyError(e));
@@ -150,18 +157,30 @@ function SignupForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
       });
       if (error) throw error;
 
+      // Notifica os administradores sobre o novo cadastro (e-mail via SMTP)
+      if (data.user) {
+        supabase.functions
+          .invoke("gestao-usuarios", {
+            body: { action: "novo_cadastro", user_id: data.user.id },
+          })
+          .catch(() => {});
+      }
+
       // Se o projeto exigir confirmação por email, session vem null
       if (!data.session) {
         toast.success(
-          "Conta criada! Confira seu email para confirmar e fazer login.",
-          { duration: 6000 },
+          "Conta criada! Confirme seu email e aguarde a aprovação do administrador.",
+          { duration: 8000 },
         );
         onSwitch("login");
         return;
       }
-      // Auto-login (projeto sem email confirmation)
-      toast.success(`Bem-vindo, ${values.nome.split(" ")[0]}!`);
-      navigate({ to: "/dashboard" });
+      // Cadastro entra como pendente até um administrador aprovar
+      toast.success(
+        `Cadastro recebido, ${values.nome.split(" ")[0]}! Aguarde a aprovação do administrador.`,
+        { duration: 8000 },
+      );
+      navigate({ to: "/aguardando-aprovacao" });
     } catch (e) {
       toast.error(friendlyError(e));
     } finally {
@@ -212,7 +231,7 @@ function ForgotForm({ onSwitch }: { onSwitch: (m: Mode) => void }) {
     setLoading(true);
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(values.email, {
-        redirectTo: `${window.location.origin}/login`,
+        redirectTo: `${window.location.origin}/reset-password`,
       });
       if (error) throw error;
       toast.success("Email de recuperação enviado.");

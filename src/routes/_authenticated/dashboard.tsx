@@ -101,7 +101,7 @@ function DashboardPage() {
   const handleCleanupOrphans = async () => {
     if (cleaningOrphans) return;
     if (!confirm(
-      "Limpar arquivos órfãos do bucket?\n\nApaga arquivos de jobs/<uuid>/* cujo job já não existe no banco. Operação reversível apenas via backup do Storage."
+      "Limpar cache de arquivos?\n\nApaga arquivos de jobs/<uuid>/* cujo job já não existe no banco. Operação reversível apenas via backup do Storage."
     )) return;
     setCleaningOrphans(true);
     try {
@@ -110,7 +110,7 @@ function DashboardPage() {
       const jobs = res.jobs_processados ?? 0;
       toast.success(
         arquivos > 0
-          ? `Limpeza ok · ${arquivos} arquivos removidos em ${jobs} job(s) órfão(s)`
+          ? `Cache limpo · ${arquivos} arquivos removidos em ${jobs} job(s)`
           : "Nada para limpar · bucket consistente"
       );
     } catch (e) {

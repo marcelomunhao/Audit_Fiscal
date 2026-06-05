@@ -1,19 +1,23 @@
 import { createFileRoute, Outlet, redirect, Link, useNavigate } from "@tanstack/react-router";
 import { supabase } from "@/lib/supabase";
-import { useAuth } from "@/auth/AuthProvider";
+import { useAuth, fetchProfile } from "@/auth/AuthProvider";
 import { Button } from "@/components/ui/button";
-import { LogOut } from "lucide-react";
+import { LogOut, Users } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated")({
   beforeLoad: async () => {
     const { data } = await supabase.auth.getSession();
     if (!data.session) throw redirect({ to: "/login" });
+    const profile = await fetchProfile(data.session.user.id);
+    if (!profile || profile.status !== "aprovado") {
+      throw redirect({ to: "/aguardando-aprovacao" });
+    }
   },
   component: AuthenticatedLayout,
 });
 
 function AuthenticatedLayout() {
-  const { user, signOut } = useAuth();
+  const { user, isAdmin, signOut } = useAuth();
   const navigate = useNavigate();
 
   return (
@@ -24,6 +28,14 @@ function AuthenticatedLayout() {
             Audit Fiscal
           </Link>
           <div className="flex items-center gap-4">
+            {isAdmin && (
+              <Link
+                to="/admin/usuarios"
+                className="flex items-center gap-1.5 text-sm text-slate-300 hover:text-slate-100"
+              >
+                <Users className="h-4 w-4" /> Usuários
+              </Link>
+            )}
             <span className="text-sm text-slate-400">{user?.email}</span>
             <Button
               variant="outline"

@@ -1,4 +1,27 @@
 project_id = "vdjdcoybbqvodrlnjofz"
 
+# Schemas expostos na API REST (PostgREST). O frontend consulta audit_fiscal
+# via supabase.schema("audit_fiscal") — NÃO remover daqui, senão o config push
+# reseta para o padrão e o app quebra com "Invalid schema: audit_fiscal".
+[api]
+schemas = ["public", "graphql_public", "audit_fiscal"]
+extra_search_path = ["public", "extensions"]
+
 [functions.n8n-proxy]
 verify_jwt = false
+
+# novo_cadastro é chamado logo após o signup (sem sessão garantida);
+# as ações administrativas validam o JWT manualmente dentro da function.
+[functions.gestao-usuarios]
+verify_jwt = false
+
+# E-mails nativos do Supabase Auth (confirmação de cadastro, recuperação de senha)
+# enviados pelo SMTP próprio. Valores sensíveis vêm do .env (supabase config push --env-file .env).
+[auth.email.smtp]
+enabled = true
+host = "env(SMTP_HOST)"
+port = 587
+user = "env(SMTP_USER)"
+pass = "env(SMTP_PASS)"
+admin_email = "env(SMTP_USER)"
+sender_name = "Audit Fiscal"
