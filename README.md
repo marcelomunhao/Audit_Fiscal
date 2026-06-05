@@ -22,6 +22,7 @@
 - [Como Rodar](#%EF%B8%8F-como-rodar)
 - [Scripts Disponíveis](#-scripts-disponíveis)
 - [Fluxo de Negócio](#-fluxo-de-negócio)
+- [Autenticação e Aprovação de Usuários](#-autenticação-e-aprovação-de-usuários)
 - [Pipeline de Auditoria (n8n)](#-pipeline-de-auditoria-n8n)
 - [Modelo de Dados](#-modelo-de-dados)
 - [API e Edge Functions](#-api-e-edge-functions)
@@ -58,8 +59,8 @@ Linguagem da aplicação: **português brasileiro** (UI, mensagens, nomes de dom
 | Build / Dev | Vite 7 + `@lovable.dev/vite-tanstack-config` |
 | UI Kit | shadcn/ui (17 componentes) + Radix UI + Tailwind CSS 4 + lucide-react |
 | Formulários | react-hook-form + Zod |
-| Auth & DB | Supabase Auth (JWT) + Postgres (schema `audit_fiscal`) + Supabase Storage (bucket `audit-fiscal`) |
-| Edge Function | `n8n-proxy` (Supabase Edge Runtime / Deno) |
+| Auth & DB | Supabase Auth (JWT) + perfis com aprovação de admin (`public.profiles` + RLS) + Postgres (schema `audit_fiscal`) + Supabase Storage (bucket `audit-fiscal`) |
+| Edge Functions | `n8n-proxy`, `gestao-usuarios` (aprovação + e-mails SMTP), `cleanup-job-storage` (Supabase Edge Runtime / Deno) |
 | Pipeline | n8n self-hosted (`webhook.vps.central-rnc.com.br`) |
 | Runtime SSR | Cloudflare Workers (via Wrangler) |
 | Export | exceljs + xlsx + jsPDF + jspdf-autotable |
@@ -128,10 +129,13 @@ Audit Flow/
 │   ├── routes/                       # File-based routing (TanStack Router)
 │   │   ├── __root.tsx                #   Shell SSR, AuthProvider, QueryClient, Toaster
 │   │   ├── index.tsx                 #   Redireciona / → /dashboard | /login
-│   │   ├── login.tsx                 #   Login / Signup / Forgot (Supabase Auth)
-│   │   ├── _authenticated.tsx        #   Guard (redirect se não houver sessão)
+│   │   ├── login.tsx                 #   Login / Signup / Forgot (Supabase Auth + aprovação)
+│   │   ├── aguardando-aprovacao.tsx  #   Bloqueio de cadastros pendentes/rejeitados
+│   │   ├── reset-password.tsx        #   Define nova senha (link de recuperação)
+│   │   ├── _authenticated.tsx        #   Guard (exige sessão + perfil aprovado)
 │   │   └── _authenticated/
-│   │       ├── dashboard.tsx         #     Listagem de jobs + delete + cleanup órfãos
+│   │       ├── dashboard.tsx         #     Listagem de jobs + delete + limpar cache
+│   │       ├── admin.usuarios.tsx    #     Painel admin (aprovar/rejeitar/papéis)
 │   │       ├── audit.new.tsx         #     Wizard de criação + upload SPED/XMLs
 │   │       └── audit.$id.tsx         #     Detail page + dispatch + tabs
 │   ├── components/
@@ -164,7 +168,7 @@ Audit Flow/
 │   │   ├── utils.ts                  # cn() helper
 │   │   ├── error-capture.ts          # Captura SSR error não tratado
 │   │   └── error-page.ts             # HTML 500 brandado
-│   ├── auth/AuthProvider.tsx         # Contexto Supabase Auth
+│   ├── auth/AuthProvider.tsx         # Contexto Supabase Auth + perfil (role/status)
 │   ├── integrations/supabase/
 │   │   └── types.ts                  # Tipos gerados (Database, Tables) do Supabase
 │   ├── types/audit-report.ts         # Finding, AuditReport, Severidade, FindingStatus
@@ -174,10 +178,11 @@ Audit Flow/
 │   ├── routeTree.gen.ts              # AUTO-GERADO pelo router-plugin (NÃO EDITAR)
 │   └── styles.css                    # Tailwind 4 entry
 ├── supabase/
-│   ├── config.toml                   # project_id + verify_jwt=false p/ n8n-proxy
-│   ├── functions/n8n-proxy/
-│   │   └── index.ts                  # Dispatcher híbrido v11 (peek 2.5s + waitUntil)
-│   └── migrations/                   # 5 migrações SQL (delete_job_cascade etc.)
+│   ├── config.toml                   # project_id + schemas expostos da API + SMTP do Auth
+│   ├── functions/
+│   │   ├── n8n-proxy/index.ts        # Dispatcher híbrido v11 (peek 2.5s + waitUntil)
+│   │   └── gestao-usuarios/index.ts  # Aprovação de cadastros + e-mails SMTP (porta 465)
+│   └── migrations/                   # 6 migrações SQL (delete_job_cascade, profiles etc.)
 ├── n8n-patches/
 │   ├── README.md                     # Patches manuais p/ aplicar no editor n8n
 │   ├── extract-xml-fields-v5.js      # v5: adiciona suporte a CT-e (modelo 57)
@@ -234,6 +239,8 @@ Não existe `.env.example` no repo — copiar o template abaixo para `.env` na r
 | `VITE_N8N_WEBHOOK_URL` | sim | `https://webhook.vps.central-rnc.com.br/webhook/audit-fiscal-tools` | Webhook do workflow n8n |
 | `SUPABASE_URL` | server | — | Mesmo valor, mas para o runtime (Wrangler / SSR) |
 | `SUPABASE_PUBLISHABLE_KEY` | server | — | Mesmo valor para o runtime |
+| `SUPABASE_ACCESS_TOKEN` | tooling | — | Token pessoal (Account → Access Tokens) p/ CLI: `link`, `config push`, `functions deploy`, Management API |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | tooling | — | Credenciais SMTP — fonte para os secrets das edge functions e do `[auth.email.smtp]` no `config push` |
 
 > ⚠️ Vars `VITE_*` vão para o **bundle público** — nunca colocar service_role aqui.
 
@@ -249,6 +256,18 @@ Configuradas no painel do Supabase (`Edge Functions → n8n-proxy → Secrets`):
 | `DISPATCH_HARD_TIMEOUT_MS` | não | `60000` | Hard-cap do fetch em background (`waitUntil`) |
 
 > O `config.toml` tem `verify_jwt = false` — a edge valida o token manualmente lendo o `sub` do JWT (sem checar assinatura, porque o caller já passou pelo gateway do Supabase).
+
+### Secrets da Edge Function `gestao-usuarios`
+
+| Variável | Obrigatória | Default | Descrição |
+|----------|:-----------:|---------|-----------|
+| `SMTP_HOST` | sim | — | Host SMTP (ex.: `smtp.gmail.com`) |
+| `SMTP_PORT` | sim | `587` | **Usar `465`** — o edge runtime não suporta STARTTLS (587 derruba o worker com 503) |
+| `SMTP_USER` / `SMTP_PASS` | sim | — | Credenciais (Gmail: app password) |
+| `EMAIL_FROM` | não | `SMTP_USER` | Remetente dos e-mails |
+| `APP_URL` | não | header `Origin` | URL do app usada nos links dos e-mails |
+
+> `verify_jwt = false` também aqui: a ação `novo_cadastro` é chamada logo após o signup (sem sessão garantida); as ações administrativas validam o JWT via `auth.getUser()` e exigem perfil admin aprovado.
 
 ---
 
@@ -297,14 +316,17 @@ npm run build:dev    # Build com mode=development (mantém source maps + tagger)
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │ /login                                                       │
-│  email + senha → Supabase Auth                               │
+│  Entrar | Cadastre-se | Esqueci minha senha                  │
+│  Cadastro novo → status "pendente" → /aguardando-aprovacao   │
+│  (libera após aprovação de um admin — ver seção Autenticação)│
 └──────────────────────────────────────────────────────────────┘
-                       │
+                       │  (apenas perfis aprovados)
                        ▼
 ┌──────────────────────────────────────────────────────────────┐
 │ /dashboard                                                   │
 │  Lista todos os jobs do usuário (audit_fiscal.jobs)          │
-│  Ações: abrir | deletar (cleanupJobStorage) | limpar órfãos │
+│  Ações: abrir | deletar (cleanupJobStorage) | limpar cache  │
+│  Admins veem também o link "Usuários" → /admin/usuarios      │
 └──────────────────────────────────────────────────────────────┘
                        │  + Nova auditoria
                        ▼
@@ -344,6 +366,43 @@ npm run build:dev    # Build com mode=development (mantém source maps + tagger)
 | Eventos | Eventos NF-e (cancelamento, CCe, manifestação) |
 | Analíticas | Top fornecedores, ranking CFOPs, gráficos recharts |
 | Relatório | Exportação XLSX + PDF + ações por finding |
+
+---
+
+## 🔐 Autenticação e Aprovação de Usuários
+
+Cadastro aberto com **aprovação obrigatória por administrador**:
+
+```
+Cadastre-se (nome + email + senha)
+  → trigger handle_new_user cria public.profiles (status = pendente)
+  → edge gestao-usuarios envia e-mail aos admins ("novo cadastro")
+  → usuário fica preso em /aguardando-aprovacao
+Admin abre /admin/usuarios
+  → Aprovar  → status = aprovado + e-mail ao usuário → acesso liberado
+  → Rejeitar → status = rejeitado + e-mail ao usuário
+  → Tornar/Remover admin (não pode alterar o próprio papel)
+```
+
+### Perfis (`public.profiles`)
+
+| Campo | Valores | Observação |
+|-------|---------|------------|
+| `role` | `admin` \| `user` | Admins fixos: `ti@central-rnc.com.br` e `marcelo@central-rnc.com.br` (definidos no trigger; entram aprovados) |
+| `status` | `pendente` \| `aprovado` \| `rejeitado` | Novos cadastros nascem `pendente` |
+
+- **RLS**: usuário lê o próprio perfil; admins (via `public.is_admin()`, security definer) leem/atualizam todos.
+- **Guarda de rotas**: `_authenticated.tsx` exige sessão **e** perfil aprovado; `/admin/usuarios` exige `role = admin`.
+- **Esqueci minha senha**: `resetPasswordForEmail` → e-mail com link para `/reset-password` (a página processa os tokens do hash e chama `updateUser`).
+
+### E-mails (SMTP)
+
+| Origem | Quando | Configuração |
+|--------|--------|--------------|
+| Supabase Auth | Recuperação de senha, confirmação | `config.toml` `[auth.email.smtp]` (porta **587**) — aplicar com `supabase config push` |
+| Edge `gestao-usuarios` | Novo cadastro → admins; aprovação/rejeição → usuário | Secrets `SMTP_HOST/PORT/USER/PASS`, `EMAIL_FROM` (porta **465** — o edge runtime não suporta STARTTLS/587) |
+
+> ⚠️ O `supabase config push` **reseta campos não declarados** no `config.toml` — por isso o arquivo declara `[api] schemas` com `audit_fiscal` (sem isso o app quebra com *"Invalid schema: audit_fiscal"*).
 
 ---
 
@@ -406,6 +465,7 @@ Schema `audit_fiscal` no Postgres do Supabase. Principais tabelas:
 | `sped_itens` | Cadastro de itens (registro 0200) |
 | `sped_participantes` | Cadastro de participantes (registro 0150) |
 | `findings` | Resultado das validações (categoria, severidade, impacto, status) |
+| `public.profiles` | Perfis de usuários (role, status de aprovação) — trigger em `auth.users` |
 
 ### Views analíticas
 - `v_job_resumo` — KPIs do job
@@ -433,6 +493,7 @@ Cleanup pela edge function `cleanup-job-storage` (usa service_role + paginação
 |----------|--------|------|----------|-----------|
 | `n8n-proxy` | POST | `{ action, job_id }` | `202 { dispatched, mode, tool_call_id, … }` | Dispatcher híbrido p/ workflow n8n |
 | `cleanup-job-storage` | POST | `{ job_id }` ou `{ cleanup_orphans: true }` | `{ ok, removed, errors }` | Apaga arquivos de 1 job ou de todos os órfãos |
+| `gestao-usuarios` | POST | `{ action, user_id, role? }` | `{ ok }` ou `{ ok: false, erro }` | `novo_cadastro` (público) notifica admins; `aprovar` / `rejeitar` / `definir_role` exigem Bearer JWT de admin aprovado |
 
 **Actions aceitas em `n8n-proxy`:** `process_job` (novo) e `reprocess_job` (reusa XMLs já ingeridos).
 
@@ -467,11 +528,18 @@ npx wrangler deploy
 ```
 `wrangler.jsonc` aponta para `src/server.ts` (worker SSR) com `nodejs_compat`.
 
-### Edge Function `n8n-proxy` (Supabase)
+### Edge Functions (Supabase)
 ```bash
 supabase functions deploy n8n-proxy --project-ref vdjdcoybbqvodrlnjofz
+supabase functions deploy gestao-usuarios --no-verify-jwt --project-ref vdjdcoybbqvodrlnjofz
 ```
-Lembrar de setar secrets (`N8N_WEBHOOK_URL`, `DISPATCH_PEEK_MS`).
+Lembrar de setar secrets (`N8N_WEBHOOK_URL`, `DISPATCH_PEEK_MS`, `SMTP_*`, `EMAIL_FROM`).
+
+### Config do projeto (Auth SMTP + schemas expostos)
+```bash
+supabase config push   # aplica [auth.email.smtp] e [api] schemas do config.toml
+```
+> Requer `SUPABASE_ACCESS_TOKEN` e as vars `SMTP_*` no ambiente (o `config.toml` usa `env(...)`).
 
 ### Workflow n8n
 1. Importar `n8n/files/n8n_workflow_audit_fiscal.json` no editor
@@ -506,6 +574,7 @@ supabase db push --project-ref vdjdcoybbqvodrlnjofz
 - **Suporte CT-e (v5 patch)**: parser cobre `nfeProc`, `NFe`, `cteProc`, `CTe` e `procEventoNFe` — 4 formatos sem `continue` silencioso
 - **Codebase já enxuto**: trashless removeu 59 itens (29 shadcn órfãos, 4 supabase órfãos, 21 deps npm, lock duplicado) — `tsc` passou após cada fase
 - **Idempotência via `detect_* + UPSERT`**: reauditoria não cria findings duplicados
+- **Cadastro com aprovação de admin**: perfis com RLS, admins fixos via trigger, painel administrativo e notificações por e-mail (SMTP próprio) — sem contas criadas "na mão"
 
 ### Riscos Técnicos
 
@@ -522,9 +591,9 @@ supabase db push --project-ref vdjdcoybbqvodrlnjofz
 | Dimensão | Nível | Observação |
 |----------|:-----:|------------|
 | Cobertura de testes | 1 | Nenhum teste automatizado (somente `tsc` + lint) |
-| Documentação | 3 | CLAUDE.md detalhado + TRASHLESS_REPORT + n8n-patches/README; falta este próprio README até agora |
+| Documentação | 4 | README completo + CLAUDE.md detalhado + TRASHLESS_REPORT + n8n-patches/README |
 | Qualidade do código | 4 | ESLint + Prettier ativos, strict TS, tipos do Supabase gerados, codebase pós-trashless |
-| Segurança | 2 | JWT manual sem verificação de assinatura, chaves hardcoded como fallback, `verify_jwt = false` |
+| Segurança | 3 | Aprovação de cadastros + RLS em profiles + ações admin validadas server-side; pendências: JWT manual no n8n-proxy, chaves anon hardcoded como fallback |
 | Observabilidade | 3 | Logs estruturados em JSON na edge (`n8n_dispatched_*`, `n8n_late_error`); falta dashboard/alerta |
 | Escalabilidade | 3 | Loop n8n em batches de 50 cobre 200–2000 XMLs com folga; > 5000 ainda não testado |
 
