@@ -18,8 +18,4 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
 /** Helper: queries no schema audit_fiscal */
 export const db = () => supabase.schema("audit_fiscal" as never);
 
-export const N8N_WEBHOOK_URL =
-  import.meta.env.VITE_N8N_WEBHOOK_URL ??
-  "https://webhook.vps.central-rnc.com.br/webhook/audit-fiscal-tools";
-
 export const STORAGE_BUCKET = "audit-fiscal";

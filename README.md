@@ -169,8 +169,12 @@ Audit Flow/
 │   │   ├── error-capture.ts          # Captura SSR error não tratado
 │   │   └── error-page.ts             # HTML 500 brandado
 │   ├── auth/AuthProvider.tsx         # Contexto Supabase Auth + perfil (role/status)
-│   ├── integrations/supabase/
-│   │   └── types.ts                  # Tipos gerados (Database, Tables) do Supabase
+│   ├── integrations/supabase/        # Scaffold do Lovable (auto-gerado; o app usa lib/supabase.ts)
+│   │   ├── client.ts                 #   Cliente browser (órfão — não importado)
+│   │   ├── client.server.ts          #   Cliente SSR com SUPABASE_SERVICE_ROLE_KEY (órfão)
+│   │   ├── auth-attacher.ts          #   Middleware client p/ serverFn (órfão)
+│   │   ├── auth-middleware.ts        #   Middleware server p/ serverFn (órfão)
+│   │   └── types.ts                  #   Tipos gerados (Database, Tables) do Supabase (órfão)
 │   ├── types/audit-report.ts         # Finding, AuditReport, Severidade, FindingStatus
 │   ├── server.ts                     # Entry SSR (Cloudflare Worker) + branded error page
 │   ├── start.ts                      # createStart + errorMiddleware
@@ -182,6 +186,7 @@ Audit Flow/
 │   ├── functions/
 │   │   ├── n8n-proxy/index.ts        # Dispatcher híbrido v11 (peek 2.5s + waitUntil)
 │   │   └── gestao-usuarios/index.ts  # Aprovação de cadastros + e-mails SMTP (porta 465)
+│   │                                 # (cleanup-job-storage só existe deployada no painel)
 │   └── migrations/                   # 6 migrações SQL (delete_job_cascade, profiles etc.)
 ├── n8n-patches/
 │   ├── README.md                     # Patches manuais p/ aplicar no editor n8n
@@ -194,6 +199,7 @@ Audit Flow/
 ├── eslint.config.js                  # Flat config (ts + react-hooks + prettier)
 ├── components.json                   # shadcn (new-york + slate + lucide)
 ├── package.json                      # 31 deps runtime + 17 devDeps
+├── PRD.md                            # Product Requirements Document do projeto
 └── TRASHLESS_REPORT.md               # Auditoria de cleanup (2026-05-21)
 ```
 
@@ -202,7 +208,7 @@ Audit Flow/
 ## ⚙️ Pré-requisitos
 
 - **Node.js >= 20** (testado com 22)
-- **npm >= 10** (o `package-lock.json` é o oficial — `bun.lock` foi removido pelo trashless)
+- **npm >= 10** (o `package-lock.json` é o oficial — `bun.lock` está bloqueado no `.gitignore`)
 - Acesso ao **projeto Supabase** `vdjdcoybbqvodrlnjofz` (ou um fork com schema `audit_fiscal` provisionado)
 - Workflow **Audit Fiscal** importado e publicado no n8n self-hosted da Central Contábil (URL em `VITE_N8N_WEBHOOK_URL`)
 - **Wrangler CLI** apenas se for fazer deploy em Cloudflare Workers
@@ -239,6 +245,7 @@ Não existe `.env.example` no repo — copiar o template abaixo para `.env` na r
 | `VITE_N8N_WEBHOOK_URL` | sim | `https://webhook.vps.central-rnc.com.br/webhook/audit-fiscal-tools` | Webhook do workflow n8n |
 | `SUPABASE_URL` | server | — | Mesmo valor, mas para o runtime (Wrangler / SSR) |
 | `SUPABASE_PUBLISHABLE_KEY` | server | — | Mesmo valor para o runtime |
+| `SUPABASE_SERVICE_ROLE_KEY` | não* | — | **Segredo máximo** (bypassa RLS). Só requerida se `integrations/supabase/client.server.ts` for usado. Em deploy: `wrangler secret put` — **nunca** em `vars` do `wrangler.jsonc`, nunca com prefixo `VITE_` |
 | `SUPABASE_ACCESS_TOKEN` | tooling | — | Token pessoal (Account → Access Tokens) p/ CLI: `link`, `config push`, `functions deploy`, Management API |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | tooling | — | Credenciais SMTP — fonte para os secrets das edge functions e do `[auth.email.smtp]` no `config push` |
 
@@ -495,6 +502,8 @@ Cleanup pela edge function `cleanup-job-storage` (usa service_role + paginação
 | `cleanup-job-storage` | POST | `{ job_id }` ou `{ cleanup_orphans: true }` | `{ ok, removed, errors }` | Apaga arquivos de 1 job ou de todos os órfãos |
 | `gestao-usuarios` | POST | `{ action, user_id, role? }` | `{ ok }` ou `{ ok: false, erro }` | `novo_cadastro` (público) notifica admins; `aprovar` / `rejeitar` / `definir_role` exigem Bearer JWT de admin aprovado |
 
+> ⚠️ A `cleanup-job-storage` está deployada **apenas no painel do Supabase** — o código-fonte dela não está versionado em `supabase/functions/`. Para alterá-la, baixar com `supabase functions download cleanup-job-storage` (e idealmente commitar no repo).
+
 **Actions aceitas em `n8n-proxy`:** `process_job` (novo) e `reprocess_job` (reusa XMLs já ingeridos).
 
 **Modos de retorno:**
@@ -579,6 +588,7 @@ supabase db push --project-ref vdjdcoybbqvodrlnjofz
 ### Riscos Técnicos
 
 - **Edge `n8n-proxy` com `verify_jwt = false`** — a verificação é manual e só lê o `sub` sem checar assinatura. Mitigação: ativar `verify_jwt = true` no `config.toml` e remover o `extractUserId()` manual
+- **Ação `novo_cadastro` da `gestao-usuarios` é pública e sem rate limit** — ela já exige `user_id` de perfil `pendente` (sem revelar existência), mas é vulnerável a **replay**: um cadastro pendente pode chamar a função em loop com o próprio id e inundar os admins de e-mail. Mitigação: marcar `notificado_em` no perfil e enviar no máximo 1 e-mail por cadastro
 - **URL Supabase e chave anon hardcoded** em `src/lib/supabase.ts` como fallback — vazam pra qualquer fork público. Mitigação: criar `.env.example` e jogar exception se as vars não estiverem setadas
 - **Sem CI** — qualquer regressão de tipos ou lint só é pega localmente. Mitigação: GitHub Actions com `npm ci && npm run lint && npx tsc --noEmit`
 - **Sem testes automatizados** — refatorações grandes (ex: trocar n8n por workers próprios) seriam às cegas. Mitigação: Vitest no `sped-parser` primeiro (mais sensível a regex)
