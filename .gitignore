@@ -21,6 +21,10 @@ dist-ssr
 .env.*
 !.env.example
 
+# Lockfile oficial é o package-lock.json (npm) — bloqueia o bun.lock que o Lovable readiciona
+bun.lock
+bun.lockb
+
 # Wrangler / Cloudflare
 .wrangler/
 .dev.vars
