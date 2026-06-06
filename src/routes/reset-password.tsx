@@ -6,6 +6,7 @@ import { z } from "zod";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { friendlyError } from "@/lib/format";
+import { resolveRecoveryEntry } from "@/lib/recovery";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -39,25 +40,34 @@ function ResetPasswordPage() {
     defaultValues: { password: "", confirmPassword: "" },
   });
 
-  // O link de recuperação chega como #access_token=...&refresh_token=...&type=recovery.
-  // detectSessionInUrl está desabilitado no client, então processamos o hash manualmente.
+  // detectSessionInUrl está desabilitado no client, então processamos o link manualmente.
+  // Fluxo novo: ?token_hash=...&type=recovery → verifyOtp (POST, à prova de scanner).
+  // Fluxo legado: #access_token=...&refresh_token=... → setSession (links já enviados).
   useEffect(() => {
     (async () => {
-      const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-      const accessToken = hash.get("access_token");
-      const refreshToken = hash.get("refresh_token");
+      const entry = resolveRecoveryEntry(window.location.search, window.location.hash);
 
-      if (accessToken && refreshToken) {
-        const { error } = await supabase.auth.setSession({
-          access_token: accessToken,
-          refresh_token: refreshToken,
+      if (entry.kind === "verify") {
+        const { error } = await supabase.auth.verifyOtp({
+          token_hash: entry.tokenHash,
+          type: entry.type as "recovery",
         });
         window.history.replaceState(null, "", window.location.pathname);
         setEstado(error ? "invalido" : "pronto");
         return;
       }
 
-      // Sem tokens no hash: permite trocar a senha se já houver sessão ativa
+      if (entry.kind === "session") {
+        const { error } = await supabase.auth.setSession({
+          access_token: entry.accessToken,
+          refresh_token: entry.refreshToken,
+        });
+        window.history.replaceState(null, "", window.location.pathname);
+        setEstado(error ? "invalido" : "pronto");
+        return;
+      }
+
+      // Sem token no link: permite trocar a senha se já houver sessão ativa
       const { data } = await supabase.auth.getSession();
       setEstado(data.session ? "pronto" : "invalido");
     })();
@@ -82,7 +92,9 @@ function ResetPasswordPage() {
       <Card className="w-full max-w-[400px] border-slate-800 bg-slate-900">
         <CardHeader>
           <CardTitle className="text-center text-xl text-slate-100">Redefinir senha</CardTitle>
-          <p className="text-center text-sm text-slate-400">Escolha uma nova senha para sua conta</p>
+          <p className="text-center text-sm text-slate-400">
+            Escolha uma nova senha para sua conta
+          </p>
         </CardHeader>
         <CardContent>
           {estado === "verificando" && (
@@ -96,7 +108,11 @@ function ResetPasswordPage() {
               <p className="text-sm text-slate-400">
                 Link de recuperação inválido ou expirado. Solicite um novo link na tela de login.
               </p>
-              <Button asChild variant="outline" className="border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800">
+              <Button
+                asChild
+                variant="outline"
+                className="border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+              >
                 <Link to="/login">Voltar ao login</Link>
               </Button>
             </div>
@@ -105,7 +121,9 @@ function ResetPasswordPage() {
           {estado === "pronto" && (
             <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="password" className="text-slate-200">Nova senha (mín. 8 caracteres)</Label>
+                <Label htmlFor="password" className="text-slate-200">
+                  Nova senha (mín. 8 caracteres)
+                </Label>
                 <Input
                   id="password"
                   type="password"
@@ -118,7 +136,9 @@ function ResetPasswordPage() {
                 )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="confirmPassword" className="text-slate-200">Confirmar nova senha</Label>
+                <Label htmlFor="confirmPassword" className="text-slate-200">
+                  Confirmar nova senha
+                </Label>
                 <Input
                   id="confirmPassword"
                   type="password"
@@ -127,10 +147,16 @@ function ResetPasswordPage() {
                   className="bg-slate-950 border-slate-800 text-slate-100"
                 />
                 {form.formState.errors.confirmPassword && (
-                  <p className="text-xs text-red-400">{form.formState.errors.confirmPassword.message}</p>
+                  <p className="text-xs text-red-400">
+                    {form.formState.errors.confirmPassword.message}
+                  </p>
                 )}
               </div>
-              <Button type="submit" disabled={loading} className="w-full bg-blue-600 hover:bg-blue-500">
+              <Button
+                type="submit"
+                disabled={loading}
+                className="w-full bg-blue-600 hover:bg-blue-500"
+              >
                 {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Redefinir senha
               </Button>

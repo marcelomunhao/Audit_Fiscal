@@ -1,0 +1,16 @@
+<!--
+  Template do e-mail de recuperação de senha (Supabase Auth → recovery).
+  Aplicado via Management API (PATCH /config/auth, campo
+  mailer_templates_recovery_content). NÃO é aplicado automaticamente — este
+  arquivo é a fonte versionada; reaplicar com scripts/auth-set-recovery-template.ps1.
+
+  Usa {{ .TokenHash }} + rota /reset-password?token_hash=...&type=recovery, que a
+  página resolve via supabase.auth.verifyOtp (POST). Scanners de e-mail
+  (Safe Links/antivírus) só fazem GET no link → não disparam o POST → não
+  consomem o token de uso único. Isso evita o erro otp_expired causado por
+  pré-visualização do link.
+-->
+<h2>Redefinir senha</h2>
+<p>Recebemos um pedido para redefinir a senha da sua conta no <strong>Audit Fiscal</strong>.</p>
+<p><a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=recovery">Redefinir minha senha</a></p>
+<p>Se você não solicitou, ignore este e-mail — sua senha continua a mesma.</p>
