@@ -7,8 +7,11 @@ project_id = "vdjdcoybbqvodrlnjofz"
 schemas = ["public", "graphql_public", "audit_fiscal"]
 extra_search_path = ["public", "extensions"]
 
+# verify_jwt = true: o gateway valida a ASSINATURA do JWT antes da function
+# rodar. Assim o `sub` lido por extractUserId() passa a ser confiavel (nao
+# forjavel). O frontend (lib/n8n.ts) sempre envia o access_token do usuario.
 [functions.n8n-proxy]
-verify_jwt = false
+verify_jwt = true
 
 # novo_cadastro é chamado logo após o signup (sem sessão garantida);
 # as ações administrativas validam o JWT manualmente dentro da function.
