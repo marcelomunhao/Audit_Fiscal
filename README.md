@@ -184,14 +184,25 @@ Audit Flow/
 ├── supabase/
 │   ├── config.toml                   # project_id + schemas expostos da API + SMTP do Auth
 │   ├── functions/
-│   │   ├── n8n-proxy/index.ts        # Dispatcher híbrido v11 (peek 2.5s + waitUntil)
-│   │   └── gestao-usuarios/index.ts  # Aprovação de cadastros + e-mails SMTP (porta 465)
-│   │                                 # (cleanup-job-storage só existe deployada no painel)
-│   └── migrations/                   # 6 migrações SQL (delete_job_cascade, profiles etc.)
+│   │   ├── n8n-proxy/                 # Dispatcher híbrido v11 (peek 2.5s + waitUntil)
+│   │   │   ├── index.ts               #   Handler (Deno) — importa lib.ts
+│   │   │   ├── lib.ts                 #   Lógica pura (validar/payload/headers) — testável
+│   │   │   └── lib.test.ts            #   Vitest (12 testes)
+│   │   └── gestao-usuarios/           # Aprovação de cadastros + e-mails SMTP (porta 465)
+│   │       ├── index.ts               #   Handler (Deno) — anti-replay no novo_cadastro
+│   │       ├── lib.ts                 #   deveNotificarNovoCadastro + isUuid — testável
+│   │       └── lib.test.ts            #   Vitest (6 testes)
+│   │                                  # (cleanup-job-storage só existe deployada no painel)
+│   └── migrations/                   # 7 migrações SQL (profiles, notificado_em etc.)
+├── scripts/
+│   ├── n8n-add-auth-guard.ps1        # Insere Auth Guard no webhook V2 via REST (cirúrgico)
+│   └── n8n-restore.ps1               # Rollback do workflow a partir de backup
 ├── n8n-patches/
 │   ├── README.md                     # Patches manuais p/ aplicar no editor n8n
 │   ├── extract-xml-fields-v5.js      # v5: adiciona suporte a CT-e (modelo 57)
-│   └── Audit Fiscal.patched.json     # Backup do workflow
+│   ├── AUDIT FISCAL V2.sanitized.json # Backup do workflow ATIVO (segredo redigido)
+│   ├── Audit Fiscal.patched.json     # Backup do workflow antigo (inativo)
+│   └── backups/                      # Backups crus com segredo (gitignored)
 ├── start.bat                         # Launcher Windows (mata porta 8080 + npm run dev)
 ├── vite.config.ts                    # Wrapper @lovable.dev/vite-tanstack-config
 ├── wrangler.jsonc                    # Config Cloudflare Workers (main: src/server.ts)
@@ -247,6 +258,8 @@ Não existe `.env.example` no repo — copiar o template abaixo para `.env` na r
 | `SUPABASE_PUBLISHABLE_KEY` | server | — | Mesmo valor para o runtime |
 | `SUPABASE_SERVICE_ROLE_KEY` | não* | — | **Segredo máximo** (bypassa RLS). Só requerida se `integrations/supabase/client.server.ts` for usado. Em deploy: `wrangler secret put` — **nunca** em `vars` do `wrangler.jsonc`, nunca com prefixo `VITE_` |
 | `SUPABASE_ACCESS_TOKEN` | tooling | — | Token pessoal (Account → Access Tokens) p/ CLI: `link`, `config push`, `functions deploy`, Management API |
+| `N8N_API_KEY` | tooling | — | API key REST do n8n (Settings → n8n API) — usada por `scripts/n8n-*.ps1` p/ editar o workflow via REST |
+| `N8N_WEBHOOK_SECRET` | tooling | — | Mesmo segredo do header do webhook — fonte do secret da edge e do nó Auth Guard do n8n |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `EMAIL_FROM` | tooling | — | Credenciais SMTP — fonte para os secrets das edge functions e do `[auth.email.smtp]` no `config push` |
 
 > ⚠️ Vars `VITE_*` vão para o **bundle público** — nunca colocar service_role aqui.
@@ -258,11 +271,12 @@ Configuradas no painel do Supabase (`Edge Functions → n8n-proxy → Secrets`):
 | Variável | Obrigatória | Default | Descrição |
 |----------|:-----------:|---------|-----------|
 | `N8N_WEBHOOK_URL` | sim | — | URL do webhook do workflow no n8n |
+| `N8N_WEBHOOK_SECRET` | recomendada | — | Enviado como header `x-webhook-secret`; o nó **Auth Guard** do workflow rejeita (401) quem não o apresentar |
 | `ALLOWED_ORIGIN` | não | `*` | CORS origin permitido |
 | `DISPATCH_PEEK_MS` | não | `2500` | Janela síncrona p/ capturar erros imediatos do n8n |
 | `DISPATCH_HARD_TIMEOUT_MS` | não | `60000` | Hard-cap do fetch em background (`waitUntil`) |
 
-> O `config.toml` tem `verify_jwt = false` — a edge valida o token manualmente lendo o `sub` do JWT (sem checar assinatura, porque o caller já passou pelo gateway do Supabase).
+> O `config.toml` tem `verify_jwt = true` — o gateway do Supabase valida a **assinatura** do JWT antes da edge rodar, então o `sub` lido por `extractUserId()` é confiável (não-forjável).
 
 ### Secrets da Edge Function `gestao-usuarios`
 
@@ -409,13 +423,18 @@ Admin abre /admin/usuarios
 | Supabase Auth | Recuperação de senha, confirmação | `config.toml` `[auth.email.smtp]` (porta **587**) — aplicar com `supabase config push` |
 | Edge `gestao-usuarios` | Novo cadastro → admins; aprovação/rejeição → usuário | Secrets `SMTP_HOST/PORT/USER/PASS`, `EMAIL_FROM` (porta **465** — o edge runtime não suporta STARTTLS/587) |
 
+> A notificação de novo cadastro tem **anti-replay**: a coluna `profiles.notificado_em` (claim atômico) garante no máximo 1 e-mail por cadastro, mesmo sob chamadas concorrentes da ação pública `novo_cadastro`.
+
 > ⚠️ O `supabase config push` **reseta campos não declarados** no `config.toml` — por isso o arquivo declara `[api] schemas` com `audit_fiscal` (sem isso o app quebra com *"Invalid schema: audit_fiscal"*).
 
 ---
 
 ## 🔗 Pipeline de Auditoria (n8n)
 
-O workflow `Audit Fiscal` (ID `esVCmW2rvW9QTY1z`) hospedado em `n8n.vps.central-rnc.com.br` tem **45 nós** organizados como um **dispatcher único** que recebe `{ function_name, args, tool_call_id }` e roteia internamente.
+O workflow ativo em produção é o **`AUDIT FISCAL V2`** (ID `caL9Lf2xygijbPzM`) hospedado em `webhook.vps.central-rnc.com.br`, organizado como um **dispatcher único** que recebe `{ function_name, args, tool_call_id }` e roteia internamente. (O `AUDIT FISCAL` original, ID `esVCmW2rvW9QTY1z`, está **inativo** — versão anterior.)
+
+### Auth Guard (proteção do webhook)
+O nó **`Webhook (Tool Call)`** é público (qualquer um com a URL alcança). Logo após ele, um nó **`Auth Guard`** (IF) compara o header `x-webhook-secret` com o segredo (`N8N_WEBHOOK_SECRET`): bate → segue para `Extract Function Call`; não bate → `Respond 401 unauthorized`. Só a edge `n8n-proxy` (que conhece o segredo) consegue disparar — isso impede que alguém pule o proxy e acesse direto as 14 funções do dispatcher. Para (re)aplicar/reverter o guard: `scripts/n8n-add-auth-guard.ps1` / `scripts/n8n-restore.ps1`.
 
 ### Dispatcher → 14 funções
 Apenas 2 são consumidas pelo frontend (`process_job`, `reprocess_job`). As outras 12 são superfície reservada para extensões (LLM, query_database, ingest_events etc.).
@@ -516,13 +535,24 @@ Cleanup pela edge function `cleanup-job-storage` (usa service_role + paginação
 
 ## 🧪 Testes
 
-> 🚨 **Não há suíte de testes automatizada** no momento. Validação atual:
+Suíte **Vitest** (`vitest.config.ts`), focada na lógica das edge functions:
 
-- `npx tsc --noEmit` — type-check (verde no baseline do trashless 2026-05-21)
-- `npm run lint` — ESLint passa sem erros
-- Validação manual contra job real (`46847b3d-3d9f-4fbd-ab18-d502fb9973de` — FORMASET) após aplicar patches do n8n
+```bash
+npm test          # roda toda a suíte (vitest run)
+npm run test:watch
+```
 
-Roadmap sugerido: Vitest para `sped-parser`, `format`, `grupos`, e Playwright para o fluxo principal `/login → /dashboard → /audit/new → dispatch → tabs`.
+- `supabase/functions/n8n-proxy/lib.test.ts` — `validarDispatch`, `extractUserId`, `montarPayloadN8n`, `montarHeadersN8n` (12 testes)
+- `supabase/functions/gestao-usuarios/lib.test.ts` — `deveNotificarNovoCadastro` (anti-replay), `isUuid` (6 testes)
+
+A lógica pura foi extraída para `lib.ts` em cada function (sem globals do Deno), importada pelo `index.ts` — testável no Node sem subir o edge runtime.
+
+Validação complementar:
+- `npx tsc --noEmit` — type-check
+- `npm run lint` — ESLint
+- Validação manual contra job real (`46847b3d-3d9f-4fbd-ab18-d502fb9973de` — FORMASET)
+
+Roadmap: Vitest para `sped-parser`, `format`, `grupos`, e Playwright para o fluxo principal `/login → /dashboard → /audit/new → dispatch → tabs`.
 
 ---
 
@@ -539,10 +569,16 @@ npx wrangler deploy
 
 ### Edge Functions (Supabase)
 ```bash
+# n8n-proxy: SEM --no-verify-jwt (respeita verify_jwt=true do config.toml)
 supabase functions deploy n8n-proxy --project-ref vdjdcoybbqvodrlnjofz
+# gestao-usuarios: COM --no-verify-jwt (novo_cadastro roda sem sessão)
 supabase functions deploy gestao-usuarios --no-verify-jwt --project-ref vdjdcoybbqvodrlnjofz
 ```
-Lembrar de setar secrets (`N8N_WEBHOOK_URL`, `DISPATCH_PEEK_MS`, `SMTP_*`, `EMAIL_FROM`).
+Lembrar de setar secrets (`N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET`, `DISPATCH_PEEK_MS`, `SMTP_*`, `EMAIL_FROM`):
+```bash
+supabase secrets set N8N_WEBHOOK_SECRET=<segredo> --project-ref vdjdcoybbqvodrlnjofz
+```
+> O **mesmo** `N8N_WEBHOOK_SECRET` precisa estar no nó `Auth Guard` do workflow n8n (via `scripts/n8n-add-auth-guard.ps1`), senão o proxy leva 401.
 
 ### Config do projeto (Auth SMTP + schemas expostos)
 ```bash
@@ -551,9 +587,10 @@ supabase config push   # aplica [auth.email.smtp] e [api] schemas do config.toml
 > Requer `SUPABASE_ACCESS_TOKEN` e as vars `SMTP_*` no ambiente (o `config.toml` usa `env(...)`).
 
 ### Workflow n8n
-1. Importar `n8n/files/n8n_workflow_audit_fiscal.json` no editor
+1. Workflow ativo: **`AUDIT FISCAL V2`** (`caL9Lf2xygijbPzM`). Backup em `n8n-patches/AUDIT FISCAL V2.sanitized.json`
 2. Aplicar patches manuais de `n8n-patches/README.md` (CT-e, batch 50, Merge)
-3. **Publish** o workflow (sem isso continua rodando a versão antiga)
+3. Garantir o nó `Auth Guard`: `pwsh scripts/n8n-add-auth-guard.ps1` (requer `N8N_API_KEY` + `N8N_WEBHOOK_SECRET` no `.env`)
+4. **Publish** o workflow (sem isso continua rodando a versão antiga)
 
 ### Migrações Supabase
 ```bash
@@ -584,15 +621,20 @@ supabase db push --project-ref vdjdcoybbqvodrlnjofz
 - **Codebase já enxuto**: trashless removeu 59 itens (29 shadcn órfãos, 4 supabase órfãos, 21 deps npm, lock duplicado) — `tsc` passou após cada fase
 - **Idempotência via `detect_* + UPSERT`**: reauditoria não cria findings duplicados
 - **Cadastro com aprovação de admin**: perfis com RLS, admins fixos via trigger, painel administrativo e notificações por e-mail (SMTP próprio) — sem contas criadas "na mão"
+- **Webhook do n8n autenticado**: nó `Auth Guard` (header `x-webhook-secret`) impede acesso direto ao dispatcher pulando o proxy; `n8n-proxy` com `verify_jwt = true` (assinatura validada pelo gateway); anti-replay no `novo_cadastro` — tudo coberto por testes Vitest
 
-### Riscos Técnicos
+### Riscos resolvidos (jun/2026)
 
-- **Edge `n8n-proxy` com `verify_jwt = false`** — a verificação é manual e só lê o `sub` sem checar assinatura. Mitigação: ativar `verify_jwt = true` no `config.toml` e remover o `extractUserId()` manual
-- **Ação `novo_cadastro` da `gestao-usuarios` é pública e sem rate limit** — ela já exige `user_id` de perfil `pendente` (sem revelar existência), mas é vulnerável a **replay**: um cadastro pendente pode chamar a função em loop com o próprio id e inundar os admins de e-mail. Mitigação: marcar `notificado_em` no perfil e enviar no máximo 1 e-mail por cadastro
-- **URL Supabase e chave anon hardcoded** em `src/lib/supabase.ts` como fallback — vazam pra qualquer fork público. Mitigação: criar `.env.example` e jogar exception se as vars não estiverem setadas
-- **Sem CI** — qualquer regressão de tipos ou lint só é pega localmente. Mitigação: GitHub Actions com `npm ci && npm run lint && npx tsc --noEmit`
-- **Sem testes automatizados** — refatorações grandes (ex: trocar n8n por workers próprios) seriam às cegas. Mitigação: Vitest no `sped-parser` primeiro (mais sensível a regex)
-- **Workflow n8n vive em VPS própria** — patches são aplicados manualmente no editor (sem versionamento). Mitigação: scripts via n8n-mcp para sincronizar o JSON em `n8n-patches/`
+- ✅ **Webhook do n8n aberto** → fechado com `Auth Guard` (header secret); chamada sem o segredo retorna 401. Testado e2e
+- ✅ **`n8n-proxy` com `verify_jwt = false`** (sub forjável) → `verify_jwt = true`; gateway valida a assinatura antes da edge rodar
+- ✅ **Replay no `novo_cadastro`** → coluna `profiles.notificado_em` + claim atômico; no máximo 1 e-mail por cadastro
+
+### Riscos Técnicos (abertos)
+
+- **URL Supabase e chave anon hardcoded** em `src/lib/supabase.ts` como fallback — vazam pra qualquer fork público. (Risco baixo: a chave é *publishable*/anon, pública por design.) Mitigação: criar `.env.example` e jogar exception se as vars não estiverem setadas
+- **Sem CI** — qualquer regressão de tipos ou lint só é pega localmente. Mitigação: GitHub Actions com `npm ci && npm run lint && npx tsc --noEmit && npm test`
+- **Cobertura de testes ainda parcial** — há Vitest nas edge functions, mas falta no `sped-parser`/`format`/`grupos` e E2E do fluxo principal
+- **Workflow n8n vive em VPS própria** — patches manuais no editor; o backup `n8n-patches/AUDIT FISCAL V2.sanitized.json` (segredo redigido) e os scripts REST ajudam, mas não há sync automático
 - **Bloco E110 só recalcula ICMS próprio** — falta cobertura para ICMS-ST avançado, DIFAL e antecipações. Mitigação: rastreado no roadmap
 - **Polling 15 min hardcoded** — jobs > 15 min (raros, mas possíveis com 5k+ XMLs) saem com erro de timeout no frontend. Mitigação: parametrizar via env e aumentar para 30 min
 
@@ -600,10 +642,10 @@ supabase db push --project-ref vdjdcoybbqvodrlnjofz
 
 | Dimensão | Nível | Observação |
 |----------|:-----:|------------|
-| Cobertura de testes | 1 | Nenhum teste automatizado (somente `tsc` + lint) |
+| Cobertura de testes | 2 | Vitest nas edge functions (18 testes); falta `sped-parser`/`format`/`grupos` e E2E |
 | Documentação | 4 | README completo + CLAUDE.md detalhado + TRASHLESS_REPORT + n8n-patches/README |
 | Qualidade do código | 4 | ESLint + Prettier ativos, strict TS, tipos do Supabase gerados, codebase pós-trashless |
-| Segurança | 3 | Aprovação de cadastros + RLS em profiles + ações admin validadas server-side; pendências: JWT manual no n8n-proxy, chaves anon hardcoded como fallback |
+| Segurança | 4 | Aprovação + RLS + ações admin server-side; webhook n8n com Auth Guard, `verify_jwt=true`, anti-replay no cadastro; pendência menor: chave anon hardcoded como fallback |
 | Observabilidade | 3 | Logs estruturados em JSON na edge (`n8n_dispatched_*`, `n8n_late_error`); falta dashboard/alerta |
 | Escalabilidade | 3 | Loop n8n em batches de 50 cobre 200–2000 XMLs com folga; > 5000 ainda não testado |
 
