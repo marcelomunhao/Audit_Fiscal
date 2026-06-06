@@ -25,6 +25,9 @@ dist-ssr
 bun.lock
 bun.lockb
 
+# Backups de workflow do n8n contêm o segredo do webhook em claro — nunca commitar
+n8n-patches/backups/
+
 # Wrangler / Cloudflare
 .wrangler/
 .dev.vars

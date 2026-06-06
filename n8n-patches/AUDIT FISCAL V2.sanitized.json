@@ -1,0 +1,3901 @@
+{
+  "updatedAt": "2026-06-06T15:01:53.464Z",
+  "createdAt": "2026-05-22T15:22:14.187Z",
+  "id": "caL9Lf2xygijbPzM",
+  "name": "AUDIT FISCAL V2",
+  "description": "AUDIT-FISCALV2",
+  "active": true,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT name, (metadata->>'size')::bigint AS size\nFROM storage.objects\nWHERE bucket_id = 'audit-fiscal'\n  AND name LIKE 'jobs/' || $1::text || '/sped/%'\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ $('Extract Function Call').first().json.args.job_id }}"
+        }
+      },
+      "id": "458d4420-a5be-45b6-8d0c-fc572c00b8c4",
+      "name": "List SPED in Storage (pj)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3072,
+        1952
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://vdjdcoybbqvodrlnjofz.supabase.co/storage/v1/object/audit-fiscal/{{ $json.name }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "78898016-bd33-452b-9491-fb231ecf4297",
+      "name": "Download SPED (pj)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3264,
+        1952
+      ],
+      "executeOnce": false,
+      "alwaysOutputData": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TfDJfDClZJoi4o8K",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parser de SPED — recebe texto bruto, retorna registros estruturados\nconst content = $input.first().json.data || $input.first().json.body || '';\nconst lines = content.split(/\\r?\\n/);\nconst jobId = $('Extract Function Call').first().json.args.job_id;\n\nconst REG_FIELDS = {\n  '0000': ['COD_VER','COD_FIN','DT_INI','DT_FIN','NOME','CNPJ','CPF','UF','IE','COD_MUN','IM','SUFRAMA','IND_PERFIL','IND_ATIV'],\n  '0150': ['COD_PART','NOME','COD_PAIS','CNPJ','CPF','IE','COD_MUN','SUFRAMA','END','NUM','COMPL','BAIRRO'],\n  '0200': ['COD_ITEM','DESCR_ITEM','COD_BARRA','COD_ANT_ITEM','UNID_INV','TIPO_ITEM','COD_NCM','EX_IPI','COD_GEN','COD_LST','ALIQ_ICMS','CEST'],\n  'C100': ['IND_OPER','IND_EMIT','COD_PART','COD_MOD','COD_SIT','SER','NUM_DOC','CHV_NFE','DT_DOC','DT_E_S','VL_DOC','IND_PGTO','VL_DESC','VL_ABAT_NT','VL_MERC','IND_FRT','VL_FRT','VL_SEG','VL_OUT_DA','VL_BC_ICMS','VL_ICMS','VL_BC_ICMS_ST','VL_ICMS_ST','VL_IPI','VL_PIS','VL_COFINS','VL_PIS_ST','VL_COFINS_ST'],\n  'C170': ['NUM_ITEM','COD_ITEM','DESCR_COMPL','QTD','UNID','VL_ITEM','VL_DESC','IND_MOV','CST_ICMS','CFOP','COD_NAT','VL_BC_ICMS','ALIQ_ICMS','VL_ICMS','VL_BC_ICMS_ST','ALIQ_ST','VL_ICMS_ST','IND_APUR','CST_IPI','COD_ENQ','VL_BC_IPI','ALIQ_IPI','VL_IPI','CST_PIS','VL_BC_PIS','ALIQ_PIS','QUANT_BC_PIS','ALIQ_PIS_R','VL_PIS','CST_COFINS','VL_BC_COFINS','ALIQ_COFINS','QUANT_BC_COFINS','ALIQ_COFINS_R','VL_COFINS','COD_CTA'],\n  'C190': ['CST_ICMS','CFOP','ALIQ_ICMS','VL_OPR','VL_BC_ICMS','VL_ICMS','VL_BC_ICMS_ST','VL_ICMS_ST','VL_RED_BC','VL_IPI','COD_OBS'],\n  'D100': ['IND_OPER','IND_EMIT','COD_PART','COD_MOD','COD_SIT','SER','SUB','NUM_DOC','CHV_CTE','DT_DOC','DT_A_P','TP_CT','CHV_CTE_REF','VL_DOC','VL_DESC','IND_FRT','VL_SERV','VL_BC_ICMS','VL_ICMS','VL_NT','COD_INF','COD_CTA'],\n  'E110': ['VL_TOT_DEBITOS','VL_AJ_DEBITOS','VL_TOT_AJ_DEBITOS','VL_ESTORNOS_CRED','VL_TOT_CREDITOS','VL_AJ_CREDITOS','VL_TOT_AJ_CREDITOS','VL_ESTORNOS_DEB','VL_SLD_CREDOR_ANT','VL_SLD_APURADO','VL_TOT_DED','VL_ICMS_RECOLHER','VL_SLD_CREDOR_TRANSPORTAR','DEB_ESP'],\n  '9900': ['REG_BLC','QTD_REG_BLC']\n};\n\nconst records = [];\nlet lineNo = 0;\nfor (const line of lines) {\n  lineNo++;\n  if (!line.startsWith('|') || line.length < 5) continue;\n  const fields = line.split('|').slice(1, -1);\n  const reg = fields[0];\n  if (!reg) continue;\n  const bloco = reg.charAt(0);\n  const fieldNames = REG_FIELDS[reg] || [];\n  const fieldsObj = {};\n  fieldNames.forEach((name, idx) => { fieldsObj[name] = fields[idx + 1] || null; });\n  records.push({ job_id: jobId, bloco, reg, line_no: lineNo, fields: fieldsObj });\n}\n\nreturn { json: {\n  job_id: jobId,\n  qtd_registros: records.length,\n  records_payload: records\n}};"
+      },
+      "id": "7b59fd16-0213-496e-a21e-30ae4fe96483",
+      "name": "Parse SPED (pj)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3488,
+        1952
+      ],
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "DELETE FROM audit_fiscal.sped_records WHERE job_id = ($1)::uuid;\n\nINSERT INTO audit_fiscal.sped_records (job_id, bloco, reg, line_no, fields)\nSELECT\n  ($1)::uuid,\n  (r->>'bloco'),\n  (r->>'reg'),\n  (r->>'line_no')::int,\n  (r->'fields')\nFROM jsonb_array_elements($2::jsonb) AS r;\n\nSELECT 'inserted'::text AS status, $3::int AS qtd_records;",
+        "options": {
+          "queryReplacement": "={{ $json.job_id }}, {{ JSON.stringify($json.records_payload) }}, {{ $json.qtd_registros }}"
+        }
+      },
+      "id": "bb858b61-4c3a-4b63-802e-2e1079e90a96",
+      "name": "Insert SPED Records (pj)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3712,
+        1952
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT name FROM storage.objects\nWHERE bucket_id = 'audit-fiscal'\n  AND name LIKE 'jobs/' || $1::text || '/xmls/%'\nORDER BY name;",
+        "options": {
+          "queryReplacement": "={{ $('Extract Function Call').first().json.args.job_id }}"
+        }
+      },
+      "id": "34e46b51-a966-4410-ae3c-299edaf849f2",
+      "name": "List XMLs in Storage (pj)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3904,
+        1952
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://vdjdcoybbqvodrlnjofz.supabase.co/storage/v1/object/audit-fiscal/{{ $json.name }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "40280d1d-5f73-45bd-ac1b-3b8fa34a7ccd",
+      "name": "Download XML (pj)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4400,
+        1968
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TfDJfDClZJoi4o8K",
+          "name": "Header Auth account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "42eb6827-492a-46f3-92ac-6ac634ee90b4",
+      "name": "XML Parse (pj)",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [
+        4624,
+        1968
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// Extract XML Fields - VERSAO 5 (NF-e + CT-e + Eventos + Hibrido)\n// ----------------------------------------------------------------------------\n// Mudancas v4 -> v5:\n//   + Suporte a CT-e (modelo 57) — antes era ignorado silenciosamente.\n//   + Detecta cteProc / CTe raiz e extrai de infCte.\n//   + Valores mapeados: vPrest.vTPrest -> vnf, vPrest.vRec -> vprod,\n//     ICMS do CT-e (qualquer subgrupo CSTxx) -> vicms.\n//   + Direction inferida via tomador (toma3/toma4) — fallback \"entrada\".\n//\n// Detecta 4 formatos:\n//   - procEventoNFe                  -> xml_eventos (SEFAZ padrao evento)\n//   - nfeProc.protNFe.infProt        -> xml_docs (SEFAZ padrao NF-e)\n//   - nfeProc.protNFe.infEvento      -> xml_docs (cancelada) + xml_eventos (embutido)\n//   - cteProc.protCTe.infProt        -> xml_docs (CT-e modelo 57)\n// Cada output sai com flag `_kind` ('evento' | 'nfe') pro IF separar.\n// CT-e usa _kind='nfe' pra cair no mesmo INSERT XML Docs (tem modelo 57 no enum).\n// ============================================================\n\nconst items = $input.all();\nconst jobId = $('Extract Function Call').first().json.args.job_id;\nconst out = [];\nconst seenChaves = new Set();\nconst seenEventos = new Set();\n\n// tpEvento SEFAZ -> enum audit_fiscal.event_type\nconst EVENT_TYPE_MAP = {\n  '110111': 'cancelamento',\n  '110110': 'cce',\n  '110140': 'epec',\n  '210200': 'manifestacao_confirmada',\n  '210210': 'manifestacao_ciencia',\n  '210220': 'manifestacao_desconhecida',\n  '210240': 'manifestacao_nao_realizada',\n};\n\nconst num = (v) => {\n  if (v === undefined || v === null || v === '') return null;\n  const n = parseFloat(String(v).replace(',', '.'));\n  return isNaN(n) ? null : n;\n};\nconst str = (v) => {\n  if (v === undefined || v === null) return null;\n  const s = String(v).trim();\n  return s === '' ? null : s;\n};\nconst intg = (v) => {\n  if (v === undefined || v === null || v === '') return null;\n  const n = parseInt(String(v), 10);\n  return isNaN(n) ? null : n;\n};\n\n// CT-e helpers — varre subgrupos ICMS (ICMS00, ICMS20, ICMS45, ICMS60, ICMS90, ICMSSN, ICMSOutraUF)\nconst extractCteIcms = (impICMS) => {\n  if (!impICMS || typeof impICMS !== 'object') return { vbc: null, vicms: null };\n  for (const key of Object.keys(impICMS)) {\n    const grp = impICMS[key];\n    if (grp && typeof grp === 'object' && (grp.vBC !== undefined || grp.vICMS !== undefined)) {\n      return { vbc: num(grp.vBC), vicms: num(grp.vICMS) };\n    }\n  }\n  return { vbc: null, vicms: null };\n};\n\n// helper: emite uma linha de evento (com dedupe por chave+tipo+seq)\nconst pushEvento = ({ chave, codEv, nSeq, dhEvento, protocolo, xCorrecao, xJust, rawObj }) => {\n  if (!chave || chave.length !== 44 || !codEv) return;\n  const key = `${chave}-${codEv}-${nSeq}`;\n  if (seenEventos.has(key)) return;\n  seenEventos.add(key);\n  out.push({ json: {\n    _kind:        'evento',\n    job_id:       jobId,\n    chave,\n    tp_evento:    EVENT_TYPE_MAP[codEv] || 'outro',\n    cod_evento:   codEv,\n    n_seq_evento: nSeq,\n    dh_evento:    dhEvento || null,\n    protocolo:    protocolo || null,\n    x_correcao:   xCorrecao || null,\n    x_just:       xJust || null,\n    raw:          JSON.stringify(rawObj),\n  }});\n};\n\nfor (const it of items) {\n  const data = it.json;\n\n  // ============================================================\n  // CASO 1: procEventoNFe (XML evento padrao SEFAZ separado)\n  // ============================================================\n  const procEvento = data.procEventoNFe;\n  if (procEvento) {\n    const evento    = procEvento.evento || {};\n    const infEvento = evento.infEvento || {};\n    const detEvento = infEvento.detEvento || {};\n    const retEvento = procEvento.retEvento?.infEvento || {};\n\n    pushEvento({\n      chave:    str(infEvento.chNFe),\n      codEv:    str(infEvento.tpEvento),\n      nSeq:     intg(infEvento.nSeqEvento) || 1,\n      dhEvento: retEvento.dhRegEvento || infEvento.dhEvento || null,\n      protocolo: str(retEvento.nProt) || str(detEvento.nProt),\n      xCorrecao: str(detEvento.xCorrecao),\n      xJust:     str(detEvento.xJust),\n      rawObj:    data,\n    });\n    continue;\n  }\n\n  // ============================================================\n  // CASO 4: CT-e modelo 57 (Conhecimento de Transporte Eletronico)\n  // ============================================================\n  const cteProc = data.cteProc || (data.CTe ? data : null);\n  if (cteProc) {\n    const CTe = cteProc.CTe || cteProc;\n    const infCte = CTe?.infCte;\n    if (!infCte) continue;\n\n    const idAttr = infCte['@Id'] || infCte.$?.Id || infCte.Id || '';\n    const chave = String(idAttr).replace(/^CTe/i, '').padStart(44, '0').slice(0, 44);\n    if (chave === '0'.repeat(44)) continue;\n    if (seenChaves.has(chave)) continue;\n    seenChaves.add(chave);\n\n    const ide       = infCte.ide || {};\n    const emit      = infCte.emit || {};\n    const rem       = infCte.rem || {};\n    const dest      = infCte.dest || {};\n    const vPrest    = infCte.vPrest || {};\n    const imp       = infCte.imp || {};\n    const enderEmit = emit.enderEmit || {};\n    const enderDest = dest.enderDest || {};\n    const protCte   = cteProc.protCTe?.infProt;\n\n    // status via cStat do protCTe\n    let cStat = '100';\n    let nProt = null;\n    let dhRec = null;\n    let xMot  = null;\n    if (protCte && protCte.cStat) {\n      cStat = String(protCte.cStat);\n      nProt = str(protCte.nProt);\n      dhRec = protCte.dhRecbto;\n      xMot  = str(protCte.xMotivo);\n    }\n    let status = 'autorizado';\n    if (cStat === '101' || cStat === '135')      status = 'cancelado';\n    else if (cStat === '102')                    status = 'inutilizado';\n    else if (cStat === '110' || cStat === '301') status = 'denegado';\n    else if (cStat !== '100')                    status = 'rejeitado';\n\n    // tomador: toma3.toma (0=remetente, 1=expedidor, 2=recebedor, 3=destinatario) ou toma4.toma com dados completos\n    // Direction simplificada: por padrao \"entrada\" (frete e custo).\n    // Se quiser refinar: comparar CNPJ emit/rem/dest com CNPJ do cliente do job.\n    const direction = 'entrada';\n\n    // ICMS — varre os subgrupos do imp.ICMS\n    const icms = extractCteIcms(imp.ICMS);\n    const vTotTrib = num(imp.vTotTrib);\n\n    out.push({ json: {\n      _kind:  'nfe',  // mesmo destino INSERT xml_docs\n      job_id: jobId,\n      chave,\n      modelo: '57',\n      serie:  str(ide.serie),\n      numero: str(ide.nCT),\n      status,\n      direction,\n      dh_emi:     ide.dhEmi || null,\n      dh_sai_ent: null,\n      emit_cnpj:  str(emit.CNPJ),\n      emit_cpf:   str(emit.CPF),\n      emit_xnome: str(emit.xNome),\n      emit_ie:    str(emit.IE),\n      emit_uf:    str(enderEmit.UF),\n      emit_crt:   str(emit.CRT),\n      dest_cnpj:  str(dest.CNPJ),\n      dest_cpf:   str(dest.CPF),\n      dest_xnome: str(dest.xNome),\n      dest_ie:    str(dest.IE),\n      dest_uf:    str(enderDest.UF),\n      dest_indiedest: str(dest.indIEDest),\n      // Valores: CT-e nao tem o leque ICMSTot da NF-e, mapeamos o essencial\n      vbc:        icms.vbc,\n      vicms:      icms.vicms,\n      vicmsdeson: null,\n      vfcp:       null,\n      vbcst:      null,\n      vst:        null,\n      vfcpst:     null,\n      vfcpstret:  null,\n      vprod:      num(vPrest.vRec),     // valor a receber pelo prestador\n      vfrete:     num(vPrest.vTPrest),  // valor total da prestacao\n      vseg:       null,\n      vdesc:      null,\n      vii:        null,\n      vipi:       null,\n      vipidevol:  null,\n      vpis:       null,\n      vcofins:    null,\n      voutro:     null,\n      vnf:        num(vPrest.vTPrest),  // total da CT-e (proxy do vNF)\n      vtottrib:   vTotTrib,\n      inf_ad_fisco: null,\n      inf_cpl:      null,\n      prot_cstat:   cStat,\n      raw:          JSON.stringify(data),\n    }});\n    continue;\n  }\n\n  // ============================================================\n  // CASO 2/3: NF-e (nfeProc/NFe), com possivel evento HIBRIDO\n  // ============================================================\n  const nfeProc = data.nfeProc || (data.NFe ? data : null);\n  if (!nfeProc) continue;\n\n  const NFe   = nfeProc.NFe || nfeProc;\n  const infNFe = NFe?.infNFe || data.infNFe;\n  if (!infNFe) continue;\n\n  const idAttr = infNFe['@Id'] || infNFe.$?.Id || infNFe.Id || '';\n  const chave = String(idAttr).replace(/^NFe/i, '').padStart(44,'0').slice(0,44);\n  if (chave === '0'.repeat(44)) continue;\n  if (seenChaves.has(chave)) continue;\n  seenChaves.add(chave);\n\n  const ide              = infNFe.ide || {};\n  const emit             = infNFe.emit || {};\n  const dest             = infNFe.dest || {};\n  const total            = infNFe.total?.ICMSTot || {};\n  const protNFeContainer = nfeProc.protNFe || {};\n  const infAdic          = infNFe.infAdic || {};\n  const enderEmit        = emit.enderEmit || {};\n  const enderDest        = dest.enderDest || {};\n\n  const modelo = String(ide.mod || '55');\n  if (!['55','65'].includes(modelo)) continue;  // 57 ja tratado acima\n\n  // ===== Detecta padrao SEFAZ (infProt) vs hibrido (infEvento embutido) =====\n  const infProt   = protNFeContainer.infProt;\n  const infEvHib  = protNFeContainer.infEvento;\n\n  let cStat = '100';\n  let nProt = null;\n  let dhRec = null;\n  let xMot  = null;\n  let formatoHibrido = false;\n\n  if (infProt && infProt.cStat) {\n    cStat = String(infProt.cStat);\n    nProt = str(infProt.nProt);\n    dhRec = infProt.dhRecbto;\n    xMot  = str(infProt.xMotivo);\n  } else if (infEvHib && infEvHib.cStat) {\n    cStat = String(infEvHib.cStat);\n    nProt = str(infEvHib.nProt);\n    dhRec = infEvHib.dhRegEvento;\n    xMot  = str(infEvHib.xMotivo);\n    formatoHibrido = true;\n  }\n\n  let status = 'autorizado';\n  if (cStat === '101' || cStat === '135')      status = 'cancelado';\n  else if (cStat === '102')                    status = 'inutilizado';\n  else if (cStat === '110' || cStat === '301') status = 'denegado';\n  else if (cStat !== '100')                    status = 'rejeitado';\n\n  // Emite a NF-e (xml_docs)\n  out.push({ json: {\n    _kind: 'nfe',\n    job_id: jobId, chave, modelo,\n    serie: str(ide.serie), numero: str(ide.nNF),\n    status, direction: ide.tpNF === '0' ? 'entrada' : 'saida',\n    dh_emi: ide.dhEmi || null, dh_sai_ent: ide.dhSaiEnt || null,\n    emit_cnpj: str(emit.CNPJ), emit_cpf: str(emit.CPF), emit_xnome: str(emit.xNome),\n    emit_ie: str(emit.IE), emit_uf: str(enderEmit.UF), emit_crt: str(emit.CRT),\n    dest_cnpj: str(dest.CNPJ), dest_cpf: str(dest.CPF), dest_xnome: str(dest.xNome),\n    dest_ie: str(dest.IE), dest_uf: str(enderDest.UF), dest_indiedest: str(dest.indIEDest),\n    vbc: num(total.vBC), vicms: num(total.vICMS), vicmsdeson: num(total.vICMSDeson),\n    vfcp: num(total.vFCP), vbcst: num(total.vBCST), vst: num(total.vST),\n    vfcpst: num(total.vFCPST), vfcpstret: num(total.vFCPSTRet),\n    vprod: num(total.vProd), vfrete: num(total.vFrete), vseg: num(total.vSeg),\n    vdesc: num(total.vDesc), vii: num(total.vII), vipi: num(total.vIPI),\n    vipidevol: num(total.vIPIDevol), vpis: num(total.vPIS), vcofins: num(total.vCOFINS),\n    voutro: num(total.vOutro), vnf: num(total.vNF), vtottrib: num(total.vTotTrib),\n    inf_ad_fisco: str(infAdic.infAdFisco), inf_cpl: str(infAdic.infCpl),\n    prot_cstat: cStat,\n    raw: JSON.stringify(data)\n  }});\n\n  // Se formato hibrido COM tpEvento, emite TAMBEM uma linha em xml_eventos\n  if (formatoHibrido && infEvHib.tpEvento) {\n    pushEvento({\n      chave,\n      codEv:    String(infEvHib.tpEvento),\n      nSeq:     intg(infEvHib.nSeqEvento) || 1,\n      dhEvento: infEvHib.dhRegEvento,\n      protocolo: nProt,\n      xCorrecao: null,\n      xJust:     xMot,\n      rawObj:    { origem: 'protNFe_infEvento_embutido', protNFe: protNFeContainer },\n    });\n  }\n}\n\nreturn out;\n"
+      },
+      "id": "aad0b548-51ed-4f4b-bacc-d70b4d2d467c",
+      "name": "Extract XML Fields (pj)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4848,
+        1952
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"ok\": true,\n  \"tool_call_id\": \"{{ $('Extract Function Call').first().json.tool_call_id }}\",\n  \"function_name\": \"process_job\",\n  \"result\": {{ JSON.stringify($json.fn_process_job) }}\n}",
+        "options": {}
+      },
+      "id": "2099dd04-ab84-4128-80e6-af995b28bec3",
+      "name": "Respond process_job",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5056,
+        1808
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 50,
+        "options": {}
+      },
+      "id": "1ec7eb4f-5742-4c16-862c-b44b8e6bcbe3",
+      "name": "Loop in batches of ",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3024,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "audit-fiscal-tools",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a390a7d2-eb34-4c00-9c68-04db53c74bf0",
+      "name": "Webhook (Tool Call)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        1616,
+        1136
+      ],
+      "webhookId": "audit-fiscal-tools-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'function_name não reconhecida', received: $('Extract Function Call').first().json.function_name } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "af44bbf5-4e4f-4f9a-ac95-98111239aafd",
+      "name": "Respond Unknown",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3072,
+        2160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, function: $('Extract Function Call').first().json.function_name, tool_call_id: $('Extract Function Call').first().json.tool_call_id, result: $json } }}",
+        "options": {}
+      },
+      "id": "9a56462d-f643-48b1-ad2c-00ee402e1ca0",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4352,
+        1088
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// Extract XML Fields - VERSÃO 2 (cabeçalho completo)\n// Extrai campos do XML parseado para insert no banco\n// \n// Campos novos (Fase 1):\n//   - prot_cstat (status SEFAZ)\n//   - vbc, vicms, vicmsdeson, vbcst, vst (totais ICMS)\n//   - vprod, vfrete, vseg, vdesc, voutro (totais)\n//   - vii, vipi, vipidevol (importação/IPI)\n//   - vpis, vcofins (PIS/COFINS)\n//   - dh_sai_ent (data saída/entrada)\n//   - emit_ie, dest_ie, dest_indiedest\n//   - inf_ad_fisco, inf_cpl\n//   - raw: JSON completo do XML para debugging\n// ============================================================\n\nconst items = $input.all();\nconst jobId = $('Extract Function Call').first().json.args.job_id;\nconst out = [];\nconst seenChaves = new Set();  // dedupe dentro do batch\n\n// Helpers\nconst num = (v) => {\n  if (v === undefined || v === null || v === '') return null;\n  const n = parseFloat(String(v).replace(',', '.'));\n  return isNaN(n) ? null : n;\n};\n\nconst str = (v) => {\n  if (v === undefined || v === null) return null;\n  const s = String(v).trim();\n  return s === '' ? null : s;\n};\n\nfor (const it of items) {\n  const data = it.json;\n  \n  // Filtra apenas estruturas suportadas (NF-e/NFC-e)\n  const nfeProc = data.nfeProc || (data.NFe ? data : null);\n  if (!nfeProc) continue;\n  \n  const NFe = nfeProc.NFe || nfeProc;\n  const infNFe = NFe?.infNFe || data.infNFe;\n  if (!infNFe) continue;\n\n  // ===== Chave =====\n  const idAttr = infNFe['@Id'] || infNFe.$?.Id || infNFe.Id || '';\n  const chave = String(idAttr).replace(/^NFe/i, '').padStart(44,'0').slice(0,44);\n  if (chave === '0'.repeat(44)) continue;\n  if (seenChaves.has(chave)) continue;\n  seenChaves.add(chave);\n\n  // ===== Estruturas =====\n  const ide = infNFe.ide || {};\n  const emit = infNFe.emit || {};\n  const dest = infNFe.dest || {};\n  const total = infNFe.total?.ICMSTot || {};\n  const protocolo = nfeProc.protNFe?.infProt || {};\n  const infAdic = infNFe.infAdic || {};\n  const enderEmit = emit.enderEmit || {};\n  const enderDest = dest.enderDest || {};\n\n  // ===== Modelo (filtra 55, 65, 57) =====\n  const modelo = String(ide.mod || '55');\n  if (!['55', '65', '57'].includes(modelo)) continue;\n\n  // ===== Status (com prot_cstat para XC008) =====\n  const cStat = String(protocolo.cStat || '100');\n  let status = 'autorizado';\n  if (cStat === '101' || cStat === '135') status = 'cancelado';\n  else if (cStat === '102') status = 'inutilizado';\n  else if (cStat === '110' || cStat === '301') status = 'denegado';\n  else if (cStat !== '100') status = 'rejeitado';\n\n  out.push({ json: {\n    job_id: jobId,\n    chave,\n    modelo,\n    serie: str(ide.serie),\n    numero: str(ide.nNF),\n    status,\n    direction: ide.tpNF === '0' ? 'entrada' : 'saida',\n    \n    // Datas\n    dh_emi: ide.dhEmi || null,\n    dh_sai_ent: ide.dhSaiEnt || null,\n    \n    // Emitente\n    emit_cnpj: str(emit.CNPJ),\n    emit_cpf: str(emit.CPF),\n    emit_xnome: str(emit.xNome),\n    emit_ie: str(emit.IE),\n    emit_uf: str(enderEmit.UF),\n    emit_crt: str(emit.CRT),\n    \n    // Destinatário\n    dest_cnpj: str(dest.CNPJ),\n    dest_cpf: str(dest.CPF),\n    dest_xnome: str(dest.xNome),\n    dest_ie: str(dest.IE),\n    dest_uf: str(enderDest.UF),\n    dest_indiedest: str(dest.indIEDest),\n    \n    // Totais ICMS\n    vbc: num(total.vBC),\n    vicms: num(total.vICMS),\n    vicmsdeson: num(total.vICMSDeson),\n    vfcp: num(total.vFCP),\n    vbcst: num(total.vBCST),\n    vst: num(total.vST),\n    vfcpst: num(total.vFCPST),\n    vfcpstret: num(total.vFCPSTRet),\n    \n    // Totais valores\n    vprod: num(total.vProd),\n    vfrete: num(total.vFrete),\n    vseg: num(total.vSeg),\n    vdesc: num(total.vDesc),\n    vii: num(total.vII),\n    vipi: num(total.vIPI),\n    vipidevol: num(total.vIPIDevol),\n    vpis: num(total.vPIS),\n    vcofins: num(total.vCOFINS),\n    voutro: num(total.vOutro),\n    vnf: num(total.vNF),\n    vtottrib: num(total.vTotTrib),\n    \n    // Informações adicionais\n    inf_ad_fisco: str(infAdic.infAdFisco),\n    inf_cpl: str(infAdic.infCpl),\n    \n    // ⚠️ NOVO: status SEFAZ (para XC008)\n    prot_cstat: cStat,\n    \n    // ⚠️ NOVO: salva o JSON completo para debug futuro\n    raw: JSON.stringify(data)\n  }});\n}\n\nreturn out;"
+      },
+      "id": "a55e52ea-a6d7-4725-91ec-a6015f1e8c16",
+      "name": "Extract XML Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3680,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_fiscal.xml_docs\n  (job_id, chave, modelo, serie, numero, status, direction,\n   dh_emi, dh_sai_ent,\n   emit_cnpj, emit_cpf, emit_xnome, emit_ie, emit_uf, emit_crt,\n   dest_cnpj, dest_cpf, dest_xnome, dest_ie, dest_uf, dest_indiedest,\n   vbc, vicms, vicmsdeson, vfcp, vbcst, vst, vfcpst, vfcpstret,\n   vprod, vfrete, vseg, vdesc, vii, vipi, vipidevol,\n   vpis, vcofins, voutro, vnf, vtottrib,\n   inf_ad_fisco, inf_cpl, prot_cstat, raw)\nSELECT\n  (d->>'job_id')::uuid,\n  d->>'chave',\n  (d->>'modelo')::audit_fiscal.doc_model,\n  d->>'serie',\n  d->>'numero',\n  (d->>'status')::audit_fiscal.doc_status,\n  (d->>'direction')::audit_fiscal.doc_direction,\n  NULLIF(d->>'dh_emi','')::timestamptz,\n  NULLIF(d->>'dh_sai_ent','')::timestamptz,\n  d->>'emit_cnpj', d->>'emit_cpf', d->>'emit_xnome',\n  d->>'emit_ie', d->>'emit_uf', d->>'emit_crt',\n  d->>'dest_cnpj', d->>'dest_cpf', d->>'dest_xnome',\n  d->>'dest_ie', d->>'dest_uf', d->>'dest_indiedest',\n  NULLIF(d->>'vbc','')::numeric, NULLIF(d->>'vicms','')::numeric, NULLIF(d->>'vicmsdeson','')::numeric,\n  NULLIF(d->>'vfcp','')::numeric, NULLIF(d->>'vbcst','')::numeric, NULLIF(d->>'vst','')::numeric,\n  NULLIF(d->>'vfcpst','')::numeric, NULLIF(d->>'vfcpstret','')::numeric,\n  NULLIF(d->>'vprod','')::numeric, NULLIF(d->>'vfrete','')::numeric, NULLIF(d->>'vseg','')::numeric,\n  NULLIF(d->>'vdesc','')::numeric, NULLIF(d->>'vii','')::numeric, NULLIF(d->>'vipi','')::numeric,\n  NULLIF(d->>'vipidevol','')::numeric,\n  NULLIF(d->>'vpis','')::numeric, NULLIF(d->>'vcofins','')::numeric, NULLIF(d->>'voutro','')::numeric,\n  NULLIF(d->>'vnf','')::numeric, NULLIF(d->>'vtottrib','')::numeric,\n  d->>'inf_ad_fisco', d->>'inf_cpl', d->>'prot_cstat',\n  NULLIF(d->>'raw','')::jsonb\nFROM jsonb_array_elements($1::jsonb) AS d\nON CONFLICT (job_id, chave) DO UPDATE SET\n  status = EXCLUDED.status,\n  prot_cstat = EXCLUDED.prot_cstat,\n  vnf = EXCLUDED.vnf,\n  vbc = EXCLUDED.vbc,\n  vicms = EXCLUDED.vicms,\n  vbcst = EXCLUDED.vbcst,\n  vst = EXCLUDED.vst,\n  vprod = EXCLUDED.vprod,\n  vipi = EXCLUDED.vipi,\n  vpis = EXCLUDED.vpis,\n  vcofins = EXCLUDED.vcofins,\n  vtottrib = EXCLUDED.vtottrib,\n  raw = EXCLUDED.raw;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($input.all().map(i => i.json)) }}"
+        }
+      },
+      "id": "33eccf90-346d-48b2-b4d3-92328865388f",
+      "name": "Insert XML Docs (batch)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3888,
+        528
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "af6bd49b-c8fb-45ae-adb6-eebe41c513ef",
+      "name": "XML Parse",
+      "type": "n8n-nodes-base.xml",
+      "typeVersion": 1,
+      "position": [
+        3456,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_fiscal.jobs (cnpj, razao_social, uf, periodo_ini, periodo_fim, sped_type, status)\nVALUES ($1, $2, $3, $4::date, $5::date, COALESCE($6,'EFD_ICMS_IPI')::audit_fiscal.sped_type, 'pending')\nRETURNING id AS job_id;",
+        "options": {
+          "queryReplacement": "={{ $json.args.cnpj }}, {{ $json.args.razao_social || null }}, {{ $json.args.uf || null }}, {{ $json.args.periodo_ini }}, {{ $json.args.periodo_fim }}, {{ $json.args.sped_type || 'EFD_ICMS_IPI' }}"
+        }
+      },
+      "id": "852bafd9-8258-4c22-8753-56222527c7cd",
+      "name": "1. create_audit_job",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2816,
+        160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT name, (metadata->>'size')::bigint AS size\nFROM storage.objects\nWHERE bucket_id = 'audit-fiscal'\n  AND name LIKE 'jobs/' || $1::text || '/sped/%'\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}"
+        }
+      },
+      "id": "a96faba1-d1b5-45e8-99c9-014c3472ac48",
+      "name": "List SPED in Storage",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2816,
+        336
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT name FROM storage.objects\nWHERE bucket_id = 'audit-fiscal'\n  AND name LIKE 'jobs/' || $1::text || '/xmls/%'\nORDER BY name;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}"
+        }
+      },
+      "id": "b431d30f-54c1-46d3-970d-48927cf15988",
+      "name": "List XMLs in Storage",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2816,
+        512
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://vdjdcoybbqvodrlnjofz.supabase.co/storage/v1/object/audit-fiscal/{{ $json.name }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "c1e3c3be-c37d-4491-8d46-c8dececd37a8",
+      "name": "Download SPED",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3008,
+        336
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TfDJfDClZJoi4o8K",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parser de SPED — recebe texto bruto, retorna registros estruturados\nconst content = $input.first().json.data || $input.first().json.body || '';\nconst lines = content.split(/\\r?\\n/);\nconst jobId = $('Extract Function Call').first().json.args.job_id;\n\nconst REG_FIELDS = {\n  '0000': ['COD_VER','COD_FIN','DT_INI','DT_FIN','NOME','CNPJ','CPF','UF','IE','COD_MUN','IM','SUFRAMA','IND_PERFIL','IND_ATIV'],\n  '0150': ['COD_PART','NOME','COD_PAIS','CNPJ','CPF','IE','COD_MUN','SUFRAMA','END','NUM','COMPL','BAIRRO'],\n  '0200': ['COD_ITEM','DESCR_ITEM','COD_BARRA','COD_ANT_ITEM','UNID_INV','TIPO_ITEM','COD_NCM','EX_IPI','COD_GEN','COD_LST','ALIQ_ICMS','CEST'],\n  'C100': ['IND_OPER','IND_EMIT','COD_PART','COD_MOD','COD_SIT','SER','NUM_DOC','CHV_NFE','DT_DOC','DT_E_S','VL_DOC','IND_PGTO','VL_DESC','VL_ABAT_NT','VL_MERC','IND_FRT','VL_FRT','VL_SEG','VL_OUT_DA','VL_BC_ICMS','VL_ICMS','VL_BC_ICMS_ST','VL_ICMS_ST','VL_IPI','VL_PIS','VL_COFINS','VL_PIS_ST','VL_COFINS_ST'],\n  'C170': ['NUM_ITEM','COD_ITEM','DESCR_COMPL','QTD','UNID','VL_ITEM','VL_DESC','IND_MOV','CST_ICMS','CFOP','COD_NAT','VL_BC_ICMS','ALIQ_ICMS','VL_ICMS','VL_BC_ICMS_ST','ALIQ_ST','VL_ICMS_ST','IND_APUR','CST_IPI','COD_ENQ','VL_BC_IPI','ALIQ_IPI','VL_IPI','CST_PIS','VL_BC_PIS','ALIQ_PIS','QUANT_BC_PIS','ALIQ_PIS_R','VL_PIS','CST_COFINS','VL_BC_COFINS','ALIQ_COFINS','QUANT_BC_COFINS','ALIQ_COFINS_R','VL_COFINS','COD_CTA'],\n  'C190': ['CST_ICMS','CFOP','ALIQ_ICMS','VL_OPR','VL_BC_ICMS','VL_ICMS','VL_BC_ICMS_ST','VL_ICMS_ST','VL_RED_BC','VL_IPI','COD_OBS'],\n  'D100': ['IND_OPER','IND_EMIT','COD_PART','COD_MOD','COD_SIT','SER','SUB','NUM_DOC','CHV_CTE','DT_DOC','DT_A_P','TP_CT','CHV_CTE_REF','VL_DOC','VL_DESC','IND_FRT','VL_SERV','VL_BC_ICMS','VL_ICMS','VL_NT','COD_INF','COD_CTA'],\n  'E110': ['VL_TOT_DEBITOS','VL_AJ_DEBITOS','VL_TOT_AJ_DEBITOS','VL_ESTORNOS_CRED','VL_TOT_CREDITOS','VL_AJ_CREDITOS','VL_TOT_AJ_CREDITOS','VL_ESTORNOS_DEB','VL_SLD_CREDOR_ANT','VL_SLD_APURADO','VL_TOT_DED','VL_ICMS_RECOLHER','VL_SLD_CREDOR_TRANSPORTAR','DEB_ESP'],\n  '9900': ['REG_BLC','QTD_REG_BLC']\n};\n\nconst records = [];\nlet lineNo = 0;\nfor (const line of lines) {\n  lineNo++;\n  if (!line.startsWith('|') || line.length < 5) continue;\n  const fields = line.split('|').slice(1, -1);\n  const reg = fields[0];\n  if (!reg) continue;\n  const bloco = reg.charAt(0);\n  const fieldNames = REG_FIELDS[reg] || [];\n  const fieldsObj = {};\n  fieldNames.forEach((name, idx) => { fieldsObj[name] = fields[idx + 1] || null; });\n  records.push({ job_id: jobId, bloco, reg, line_no: lineNo, fields: fieldsObj });\n}\n\nreturn { json: {\n  job_id: jobId,\n  qtd_registros: records.length,\n  records_payload: records\n}};"
+      },
+      "id": "5619df16-9473-4342-80f1-9ab73bf911ed",
+      "name": "Parse SPED",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3232,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://vdjdcoybbqvodrlnjofz.supabase.co/storage/v1/object/audit-fiscal/{{ $json.name }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "f54b2434-bc28-424e-bcf1-4d8588a01af8",
+      "name": "Download XML",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3232,
+        528
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TfDJfDClZJoi4o8K",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "DELETE FROM audit_fiscal.sped_records WHERE job_id = ($1)::uuid;\n\nINSERT INTO audit_fiscal.sped_records (job_id, bloco, reg, line_no, fields)\nSELECT\n  ($1)::uuid,\n  (r->>'bloco'),\n  (r->>'reg'),\n  (r->>'line_no')::int,\n  (r->'fields')\nFROM jsonb_array_elements($2::jsonb) AS r;\n\nSELECT 'inserted'::text AS status, $3::int AS qtd_records;",
+        "options": {
+          "queryReplacement": "={{ $json.job_id }}, {{ JSON.stringify($json.records_payload) }}, {{ $json.qtd_registros }}"
+        }
+      },
+      "id": "2e9aa533-76b3-458b-90a6-d860f91451d0",
+      "name": "Insert SPED Records",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3456,
+        336
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Stub para eventos — replicar a estrutura de XMLs adaptando para xml_eventos\n// (lista, baixa em batches, parseia procEventoNFe, insere)\nreturn { json: { status: 'stub', message: 'Estrutura idêntica a ingest_xml_from_storage adaptada para xml_eventos. Ver README.' } };"
+      },
+      "id": "ce7ffdc3-56da-4977-afd0-846bb6f62856",
+      "name": "ingest_events_from_storage (stub)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3024,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM audit_fiscal.v_job_resumo WHERE job_id = $1::uuid;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}"
+        }
+      },
+      "id": "94ecb10b-1ab0-409c-bf6b-1dd9854c4696",
+      "name": "5. get_job_summary",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3248,
+        816
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const args = $input.first().json.args;\nconst sql = (args.sql || '').trim();\nconst maxRows = Math.min(args.max_rows || 100, 1000);\nconst forbidden = /\\b(insert|update|delete|drop|alter|truncate|grant|revoke|create|copy|vacuum|analyze)\\b/i;\n\n// helper: resposta estruturada de bloqueio (não joga exception)\nconst blocked = (reason) => [{\n  json: {\n    ok: false,\n    blocked: true,\n    blocked_reason: reason,\n    original_query: sql,\n  }\n}];\n\nif (!sql.match(/^\\s*select\\b/i))   return blocked('Apenas SELECT permitido');\nif (forbidden.test(sql))           return blocked('Keyword proibida detectada');\nif (sql.includes(';'))             return blocked('Múltiplas statements não permitidas');\nif (!/audit_fiscal\\./i.test(sql))  return blocked('Query deve referenciar tabelas/views do schema audit_fiscal');\n\nreturn [{\n  json: {\n    ok: true,\n    blocked: false,\n    sql: `${sql} LIMIT ${maxRows}`,\n    params: args.params || [],\n  }\n}];"
+      },
+      "id": "bdf3961f-e9b5-4413-9b16-56c7348de669",
+      "name": "Sanitize SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2896,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $json.sql }}",
+        "options": {
+          "queryReplacement": "={{ ($json.params || []).join(', ') }}"
+        }
+      },
+      "id": "ed043072-9574-42cd-b8b6-9ff287631fd5",
+      "name": "6. query_database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3456,
+        912
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT chave, sped_vl_doc, xml_vnf, diff_total,\n       sped_vl_icms, xml_vicms, diff_icms,\n       sped_vl_ipi, xml_vipi, diff_ipi,\n       sped_vl_icms_st, xml_vst, diff_icms_st\nFROM audit_fiscal.v_comparativo_chave\nWHERE job_id = $1::uuid\n  AND (ABS(diff_total) > $2 OR ABS(diff_icms) > $2\n    OR ABS(diff_ipi) > $2 OR ABS(diff_icms_st) > $2)\nORDER BY ABS(diff_total) + ABS(diff_icms) + ABS(diff_ipi) + ABS(diff_icms_st) DESC\nLIMIT $3;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}, {{ $json.args.tolerance_brl || 0.01 }}, {{ $json.args.limit || 50 }}"
+        }
+      },
+      "id": "eb960c53-c7f3-4a77-94e6-78227e31f25c",
+      "name": "7. compare_documents_by_key",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3936,
+        1088
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT jsonb_build_object('qtd', COUNT(*), 'soma', COALESCE(SUM(vnf),0))\n     FROM audit_fiscal.v_xml_sem_sped WHERE job_id = $1::uuid) AS xml_sem_sped,\n  (SELECT jsonb_build_object('qtd', COUNT(*), 'soma', COALESCE(SUM(vl_doc),0))\n     FROM audit_fiscal.v_sped_sem_xml WHERE job_id = $1::uuid) AS sped_sem_xml,\n  (SELECT jsonb_agg(row_to_json(t)) FROM (\n     SELECT chave, modelo::text, numero, emit_xnome, vnf, dh_emi\n       FROM audit_fiscal.v_xml_sem_sped\n      WHERE job_id = $1::uuid\n      ORDER BY vnf DESC NULLS LAST LIMIT $2) t) AS amostra_xml,\n  (SELECT jsonb_agg(row_to_json(t)) FROM (\n     SELECT chave, modelo, num_doc, dt_doc, vl_doc, cod_sit\n       FROM audit_fiscal.v_sped_sem_xml\n      WHERE job_id = $1::uuid\n      ORDER BY vl_doc DESC NULLS LAST LIMIT $2) t) AS amostra_sped;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}, {{ $json.args.limit_per_side || 50 }}"
+        }
+      },
+      "id": "ad5efe9e-6070-483c-a76f-cdeb94f215d9",
+      "name": "8. find_missing_documents",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3680,
+        1280
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT audit_fiscal.fn_recalculate_e110($1::uuid) AS icms,\n       audit_fiscal.fn_recalculate_e210($1::uuid) AS icms_st;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}"
+        }
+      },
+      "id": "338a615a-a6f6-4c34-b5a4-f2fdc21ea2c1",
+      "name": "9. recalculate_apuration",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3520,
+        1424
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT audit_fiscal.fn_run_all_validations($1::uuid) AS resultado;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}"
+        }
+      },
+      "id": "a3e0163c-0965-4fb5-a5b3-9e7bb3f72f40",
+      "name": "10. validate_fiscal_rules",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3344,
+        1520
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_fiscal.findings\n  (job_id, chave, bloco, registro, campo, categoria, descricao,\n   valor_sped, valor_xml, diferenca, severidade, fundamento, acao_corretiva, impacto_brl)\nSELECT $1::uuid, f->>'chave', f->>'bloco', f->>'registro', f->>'campo',\n       f->>'categoria', f->>'descricao', f->>'valor_sped', f->>'valor_xml',\n       (f->>'diferenca')::numeric,\n       (f->>'severidade')::audit_fiscal.severity,\n       f->>'fundamento', f->>'acao_corretiva',\n       COALESCE((f->>'impacto_brl')::numeric, 0)\nFROM jsonb_array_elements($2::jsonb) AS f\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}, {{ JSON.stringify($json.args.findings || []) }}"
+        }
+      },
+      "id": "7e7752f1-e36d-4dcb-8f8b-00eace6ce6fe",
+      "name": "11. register_findings_bulk",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3184,
+        1632
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT audit_fiscal.fn_generate_report_metrics($1::uuid, $2::int) AS metrics;",
+        "options": {
+          "queryReplacement": "={{ $json.args.job_id }}, {{ $json.args.include_top_n_findings || 20 }}"
+        }
+      },
+      "id": "44ced0f1-a2a9-4608-8326-0f0a69212fc0",
+      "name": "12. generate_audit_report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3072,
+        1760
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "fn",
+              "name": "function_name",
+              "value": "={{ $json.body.function_name }}",
+              "type": "string"
+            },
+            {
+              "id": "args",
+              "name": "args",
+              "value": "={{ $json.body.args || {} }}",
+              "type": "object"
+            },
+            {
+              "id": "tcid",
+              "name": "tool_call_id",
+              "value": "={{ $json.body.tool_call_id || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "ignoreConversionErrors": true
+        }
+      },
+      "id": "959ae06b-b7f9-450c-9cce-fc37df5edcbe",
+      "name": "Extract Function Call",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2112,
+        1120
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "create_audit_job",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "6946548a-a68c-478d-89d2-2371b2d71993"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_audit_job"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "ingest_sped_from_storage",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "ebb466a8-df87-411c-9c54-45e48709ebb2"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ingest_sped_from_storage"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "ingest_xml_from_storage",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "7eebfb8a-93de-4cb5-a9f5-dae1820acaad"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ingest_xml_from_storage"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "ingest_events_from_storage",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "f8cc15cb-e50d-4052-a7b0-13b6a3cedfca"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ingest_events_from_storage"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "get_job_summary",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "b79dfae3-756a-4ea7-9d92-60953384b96c"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "get_job_summary"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "query_database",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "ad23665b-c91a-4122-b0f1-43228f4bd00a"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "query_database"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "compare_documents_by_key",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "e0188c2b-e199-4ec3-a1ba-7ad7ed12df7f"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "compare_documents_by_key"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "find_missing_documents",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "530f4c85-089d-46e8-aec3-df932f56a82c"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "find_missing_documents"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "recalculate_apuration",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "b9bd21ed-bbf0-471c-aa00-20a8decc022c"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "recalculate_apuration"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "validate_fiscal_rules",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "f9fc7f0b-b2fe-45d8-a08c-9737392e06ac"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "validate_fiscal_rules"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "register_findings_bulk",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "be1a2663-9466-490b-ad8d-e57794da5f44"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "register_findings_bulk"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "generate_audit_report",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "958dd3ac-7798-47b8-b451-4c1604caabd5"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "generate_audit_report"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "process_job",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "bf930e59-77ba-413b-aa2c-5a7b6b355277"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "process_job"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "2a995f45-7a27-42d9-918c-08850b2adc48",
+                    "leftValue": "={{ $json.function_name }}",
+                    "rightValue": "reprocess_job",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reprocess_job"
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "3a8b75d6-c249-4118-96f2-162313949526",
+      "name": "Route by Function",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2368,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 20,
+        "options": {}
+      },
+      "id": "fb8cc75e-ed4b-4d5a-8840-ca8272951c10",
+      "name": "Loop in batches of 20 (pj)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        4112,
+        1952
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "sanitize-ok-check",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "ignoreCase": false
+        }
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3104,
+        992
+      ],
+      "id": "7236f25e-ecef-48b3-a86e-3465cdb170ba",
+      "name": "SQL Validado?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_fiscal.sql_blocks (tool_call_id, blocked_reason, original_query, blocked_at) VALUES ($1, $2, $3, NOW()) RETURNING id",
+        "options": {
+          "queryReplacement": "=={{ $('Webhook (Tool Call)').item.json.body.tool_call_id || 'unknown' }},={{ $json.blocked_reason }},={{ $json.original_query }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3344,
+        1152
+      ],
+      "id": "4189be8e-314e-4c35-a62b-7ce991df0daf",
+      "name": "Log Block",
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $('SQL Validado?').item.json;\nconst blockId = $input.first().json.id;\nconst toolCallId = $('Webhook (Tool Call)').item.json.body?.tool_call_id || 'unknown';\n\nreturn [{\n  json: {\n    type: 'tool_result',\n    tool_call_id: toolCallId,\n    is_error: true,\n    content: [{\n      type: 'text',\n      text: `Query bloqueada pelo sanitizador: ${input.blocked_reason}. Reformule a consulta seguindo as regras (apenas SELECT, sem keywords proibidas, statement único, deve referenciar schema audit_fiscal). Block ID: ${blockId}.`\n    }]\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3552,
+        1152
+      ],
+      "id": "06339450-3939-499e-b622-bd817f1d62ba",
+      "name": "Build Block Result"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "kind-evento-check-pj",
+              "leftValue": "={{ $json._kind }}",
+              "rightValue": "evento",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "19112852-ed18-4103-a744-7dc1af4170eb",
+      "name": "É Evento? (pj)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5056,
+        1952
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_fiscal.xml_eventos\n  (job_id, doc_id, chave, tp_evento, cod_evento, n_seq_evento,\n   dh_evento, protocolo, x_correcao, x_just, raw)\nSELECT\n  (e->>'job_id')::uuid,\n  (SELECT xd.id FROM audit_fiscal.xml_docs xd\n     WHERE xd.job_id = (e->>'job_id')::uuid AND xd.chave = e->>'chave'\n     LIMIT 1) AS doc_id,\n  e->>'chave',\n  (e->>'tp_evento')::audit_fiscal.event_type,\n  e->>'cod_evento',\n  NULLIF(e->>'n_seq_evento','')::int,\n  NULLIF(e->>'dh_evento','')::timestamptz,\n  e->>'protocolo',\n  e->>'x_correcao',\n  e->>'x_just',\n  NULLIF(e->>'raw','')::jsonb\nFROM jsonb_array_elements($1::jsonb) AS e\nON CONFLICT (job_id, chave, tp_evento, n_seq_evento) DO UPDATE SET\n  doc_id     = COALESCE(EXCLUDED.doc_id, audit_fiscal.xml_eventos.doc_id),\n  dh_evento  = EXCLUDED.dh_evento,\n  protocolo  = EXCLUDED.protocolo,\n  x_correcao = EXCLUDED.x_correcao,\n  x_just     = EXCLUDED.x_just,\n  raw        = EXCLUDED.raw;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($input.all().map(i => i.json)) }}"
+        }
+      },
+      "id": "315203f0-c31e-428a-aa8e-0a4786c87ab0",
+      "name": "Insert XML Eventos (batch) (pj)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5360,
+        1936
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_fiscal.xml_docs\n  (job_id, chave, modelo, serie, numero, status, direction,\n   dh_emi, dh_sai_ent,\n   emit_cnpj, emit_cpf, emit_xnome, emit_ie, emit_uf, emit_crt,\n   dest_cnpj, dest_cpf, dest_xnome, dest_ie, dest_uf, dest_indiedest,\n   vbc, vicms, vicmsdeson, vfcp, vbcst, vst, vfcpst, vfcpstret,\n   vprod, vfrete, vseg, vdesc, vii, vipi, vipidevol,\n   vpis, vcofins, voutro, vnf, vtottrib,\n   inf_ad_fisco, inf_cpl, prot_cstat, raw)\nSELECT\n  (d->>'job_id')::uuid,\n  d->>'chave',\n  (d->>'modelo')::audit_fiscal.doc_model,\n  d->>'serie',\n  d->>'numero',\n  (d->>'status')::audit_fiscal.doc_status,\n  (d->>'direction')::audit_fiscal.doc_direction,\n  NULLIF(d->>'dh_emi','')::timestamptz,\n  NULLIF(d->>'dh_sai_ent','')::timestamptz,\n  d->>'emit_cnpj', d->>'emit_cpf', d->>'emit_xnome',\n  d->>'emit_ie', d->>'emit_uf', d->>'emit_crt',\n  d->>'dest_cnpj', d->>'dest_cpf', d->>'dest_xnome',\n  d->>'dest_ie', d->>'dest_uf', d->>'dest_indiedest',\n  NULLIF(d->>'vbc','')::numeric, NULLIF(d->>'vicms','')::numeric, NULLIF(d->>'vicmsdeson','')::numeric,\n  NULLIF(d->>'vfcp','')::numeric, NULLIF(d->>'vbcst','')::numeric, NULLIF(d->>'vst','')::numeric,\n  NULLIF(d->>'vfcpst','')::numeric, NULLIF(d->>'vfcpstret','')::numeric,\n  NULLIF(d->>'vprod','')::numeric, NULLIF(d->>'vfrete','')::numeric, NULLIF(d->>'vseg','')::numeric,\n  NULLIF(d->>'vdesc','')::numeric, NULLIF(d->>'vii','')::numeric, NULLIF(d->>'vipi','')::numeric,\n  NULLIF(d->>'vipidevol','')::numeric,\n  NULLIF(d->>'vpis','')::numeric, NULLIF(d->>'vcofins','')::numeric, NULLIF(d->>'voutro','')::numeric,\n  NULLIF(d->>'vnf','')::numeric, NULLIF(d->>'vtottrib','')::numeric,\n  d->>'inf_ad_fisco', d->>'inf_cpl', d->>'prot_cstat',\n  NULLIF(d->>'raw','')::jsonb\nFROM jsonb_array_elements($1::jsonb) AS d\nON CONFLICT (job_id, chave) DO UPDATE SET\n  status = EXCLUDED.status,\n  prot_cstat = EXCLUDED.prot_cstat,\n  vnf = EXCLUDED.vnf,\n  vbc = EXCLUDED.vbc,\n  vicms = EXCLUDED.vicms,\n  vbcst = EXCLUDED.vbcst,\n  vst = EXCLUDED.vst,\n  vprod = EXCLUDED.vprod,\n  vipi = EXCLUDED.vipi,\n  vpis = EXCLUDED.vpis,\n  vcofins = EXCLUDED.vcofins,\n  vtottrib = EXCLUDED.vtottrib,\n  raw = EXCLUDED.raw;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify($input.all().map(i => i.json)) }}"
+        }
+      },
+      "id": "40c12c7b-f3e7-483d-bc63-03885dba0576",
+      "name": "Insert XML Docs (batch) (pj)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5344,
+        2192
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SET statement_timeout = '300s';\nSELECT audit_fiscal.fn_process_job('{{ $('Extract Function Call').first().json.args.job_id }}'::uuid);",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        4496,
+        1808
+      ],
+      "id": "94d96a3d-0d91-4582-8f80-5a751fca3530",
+      "name": "Execute a SQL query",
+      "credentials": {
+        "postgres": {
+          "id": "7GxdnACeZrnvaX5l",
+          "name": "Supabase"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "0dd7ca8d-5ff2-4958-8a3a-44d7cd0bab3c",
+      "name": "Merge Docs+Eventos (pj)",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        5648,
+        2064
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b4a9897a-491d-4a31-9a8f-46df807d9491",
+              "leftValue": "={{ $json.headers['x-webhook-secret'] }}",
+              "rightValue": "<REDACTED_N8N_WEBHOOK_SECRET>",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e5cd2ff0-6a55-4990-90f9-13255d2dda9b",
+      "name": "Auth Guard",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1856,
+        1136
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": false, \"error\": \"unauthorized\" }",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "4d03e96c-cdb3-492d-b3f0-faa4affeda0d",
+      "name": "Respond Unauthorized 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2112,
+        1344
+      ]
+    }
+  ],
+  "connections": {
+    "List SPED in Storage (pj)": {
+      "main": [
+        [
+          {
+            "node": "Download SPED (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download SPED (pj)": {
+      "main": [
+        [
+          {
+            "node": "Parse SPED (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse SPED (pj)": {
+      "main": [
+        [
+          {
+            "node": "Insert SPED Records (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert SPED Records (pj)": {
+      "main": [
+        [
+          {
+            "node": "List XMLs in Storage (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List XMLs in Storage (pj)": {
+      "main": [
+        [
+          {
+            "node": "Loop in batches of 20 (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download XML (pj)": {
+      "main": [
+        [
+          {
+            "node": "XML Parse (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "XML Parse (pj)": {
+      "main": [
+        [
+          {
+            "node": "Extract XML Fields (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop in batches of 20 (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract XML Fields (pj)": {
+      "main": [
+        [
+          {
+            "node": "É Evento? (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop in batches of ": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download XML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook (Tool Call)": {
+      "main": [
+        [
+          {
+            "node": "Auth Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract XML Fields": {
+      "main": [
+        [
+          {
+            "node": "Insert XML Docs (batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert XML Docs (batch)": {
+      "main": [
+        [
+          {
+            "node": "Loop in batches of ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "XML Parse": {
+      "main": [
+        [
+          {
+            "node": "Extract XML Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1. create_audit_job": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List SPED in Storage": {
+      "main": [
+        [
+          {
+            "node": "Download SPED",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List XMLs in Storage": {
+      "main": [
+        [
+          {
+            "node": "Loop in batches of ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download SPED": {
+      "main": [
+        [
+          {
+            "node": "Parse SPED",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse SPED": {
+      "main": [
+        [
+          {
+            "node": "Insert SPED Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download XML": {
+      "main": [
+        [
+          {
+            "node": "XML Parse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert SPED Records": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ingest_events_from_storage (stub)": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. get_job_summary": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitize SQL": {
+      "main": [
+        [
+          {
+            "node": "SQL Validado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. query_database": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7. compare_documents_by_key": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8. find_missing_documents": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9. recalculate_apuration": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10. validate_fiscal_rules": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "11. register_findings_bulk": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "12. generate_audit_report": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Function Call": {
+      "main": [
+        [
+          {
+            "node": "Route by Function",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Function": {
+      "main": [
+        [
+          {
+            "node": "1. create_audit_job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "List SPED in Storage",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "List XMLs in Storage",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ingest_events_from_storage (stub)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "5. get_job_summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sanitize SQL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "7. compare_documents_by_key",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "8. find_missing_documents",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "9. recalculate_apuration",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "10. validate_fiscal_rules",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "11. register_findings_bulk",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "12. generate_audit_report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "List SPED in Storage (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "List SPED in Storage (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Unknown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop in batches of 20 (pj)": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download XML (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SQL Validado?": {
+      "main": [
+        [
+          {
+            "node": "6. query_database",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Block",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Block": {
+      "main": [
+        [
+          {
+            "node": "Build Block Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Block Result": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "É Evento? (pj)": {
+      "main": [
+        [
+          {
+            "node": "Insert XML Eventos (batch) (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert XML Docs (batch) (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert XML Eventos (batch) (pj)": {
+      "main": [
+        [
+          {
+            "node": "Merge Docs+Eventos (pj)",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Insert XML Docs (batch) (pj)": {
+      "main": [
+        [
+          {
+            "node": "Merge Docs+Eventos (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query": {
+      "main": [
+        [
+          {
+            "node": "Respond process_job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Docs+Eventos (pj)": {
+      "main": [
+        [
+          {
+            "node": "Loop in batches of 20 (pj)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auth Guard": {
+      "main": [
+        [
+          {
+            "node": "Extract Function Call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Unauthorized 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true
+  },
+  "staticData": null,
+  "meta": null,
+  "pinData": {},
+  "versionId": "727b4d5e-baca-48a1-9b5e-8027002228c6",
+  "activeVersionId": "727b4d5e-baca-48a1-9b5e-8027002228c6",
+  "versionCounter": 32,
+  "triggerCount": 1,
+  "shared": [
+    {
+      "updatedAt": "2026-05-22T15:22:14.187Z",
+      "createdAt": "2026-05-22T15:22:14.187Z",
+      "role": "workflow:owner",
+      "workflowId": "caL9Lf2xygijbPzM",
+      "projectId": "CAxaWr0MSGuQOcyi",
+      "project": {
+        "updatedAt": "2026-05-20T20:39:25.214Z",
+        "createdAt": "2026-05-20T20:13:48.908Z",
+        "id": "CAxaWr0MSGuQOcyi",
+        "name": "T.I CENTRAL <ti@central-rnc.com.br>",
+        "type": "personal",
+        "icon": null,
+        "description": null,
+        "creatorId": "b6eb6ef9-da2e-4014-80bf-0bbc78be6cfd"
+      }
+    }
+  ],
+  "tags": [],
+  "activeVersion": {
+    "updatedAt": "2026-06-06T15:01:53.484Z",
+    "createdAt": "2026-06-06T15:01:53.484Z",
+    "versionId": "727b4d5e-baca-48a1-9b5e-8027002228c6",
+    "workflowId": "caL9Lf2xygijbPzM",
+    "nodes": [
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT name, (metadata->>'size')::bigint AS size\nFROM storage.objects\nWHERE bucket_id = 'audit-fiscal'\n  AND name LIKE 'jobs/' || $1::text || '/sped/%'\nLIMIT 1;",
+          "options": {
+            "queryReplacement": "={{ $('Extract Function Call').first().json.args.job_id }}"
+          }
+        },
+        "id": "458d4420-a5be-45b6-8d0c-fc572c00b8c4",
+        "name": "List SPED in Storage (pj)",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3072,
+          1952
+        ],
+        "alwaysOutputData": true,
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "url": "=https://vdjdcoybbqvodrlnjofz.supabase.co/storage/v1/object/audit-fiscal/{{ $json.name }}",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "options": {
+            "response": {
+              "response": {
+                "responseFormat": "text"
+              }
+            }
+          }
+        },
+        "id": "78898016-bd33-452b-9491-fb231ecf4297",
+        "name": "Download SPED (pj)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3264,
+          1952
+        ],
+        "executeOnce": false,
+        "alwaysOutputData": false,
+        "credentials": {
+          "httpHeaderAuth": {
+            "id": "TfDJfDClZJoi4o8K",
+            "name": "Header Auth account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "// Parser de SPED — recebe texto bruto, retorna registros estruturados\nconst content = $input.first().json.data || $input.first().json.body || '';\nconst lines = content.split(/\\r?\\n/);\nconst jobId = $('Extract Function Call').first().json.args.job_id;\n\nconst REG_FIELDS = {\n  '0000': ['COD_VER','COD_FIN','DT_INI','DT_FIN','NOME','CNPJ','CPF','UF','IE','COD_MUN','IM','SUFRAMA','IND_PERFIL','IND_ATIV'],\n  '0150': ['COD_PART','NOME','COD_PAIS','CNPJ','CPF','IE','COD_MUN','SUFRAMA','END','NUM','COMPL','BAIRRO'],\n  '0200': ['COD_ITEM','DESCR_ITEM','COD_BARRA','COD_ANT_ITEM','UNID_INV','TIPO_ITEM','COD_NCM','EX_IPI','COD_GEN','COD_LST','ALIQ_ICMS','CEST'],\n  'C100': ['IND_OPER','IND_EMIT','COD_PART','COD_MOD','COD_SIT','SER','NUM_DOC','CHV_NFE','DT_DOC','DT_E_S','VL_DOC','IND_PGTO','VL_DESC','VL_ABAT_NT','VL_MERC','IND_FRT','VL_FRT','VL_SEG','VL_OUT_DA','VL_BC_ICMS','VL_ICMS','VL_BC_ICMS_ST','VL_ICMS_ST','VL_IPI','VL_PIS','VL_COFINS','VL_PIS_ST','VL_COFINS_ST'],\n  'C170': ['NUM_ITEM','COD_ITEM','DESCR_COMPL','QTD','UNID','VL_ITEM','VL_DESC','IND_MOV','CST_ICMS','CFOP','COD_NAT','VL_BC_ICMS','ALIQ_ICMS','VL_ICMS','VL_BC_ICMS_ST','ALIQ_ST','VL_ICMS_ST','IND_APUR','CST_IPI','COD_ENQ','VL_BC_IPI','ALIQ_IPI','VL_IPI','CST_PIS','VL_BC_PIS','ALIQ_PIS','QUANT_BC_PIS','ALIQ_PIS_R','VL_PIS','CST_COFINS','VL_BC_COFINS','ALIQ_COFINS','QUANT_BC_COFINS','ALIQ_COFINS_R','VL_COFINS','COD_CTA'],\n  'C190': ['CST_ICMS','CFOP','ALIQ_ICMS','VL_OPR','VL_BC_ICMS','VL_ICMS','VL_BC_ICMS_ST','VL_ICMS_ST','VL_RED_BC','VL_IPI','COD_OBS'],\n  'D100': ['IND_OPER','IND_EMIT','COD_PART','COD_MOD','COD_SIT','SER','SUB','NUM_DOC','CHV_CTE','DT_DOC','DT_A_P','TP_CT','CHV_CTE_REF','VL_DOC','VL_DESC','IND_FRT','VL_SERV','VL_BC_ICMS','VL_ICMS','VL_NT','COD_INF','COD_CTA'],\n  'E110': ['VL_TOT_DEBITOS','VL_AJ_DEBITOS','VL_TOT_AJ_DEBITOS','VL_ESTORNOS_CRED','VL_TOT_CREDITOS','VL_AJ_CREDITOS','VL_TOT_AJ_CREDITOS','VL_ESTORNOS_DEB','VL_SLD_CREDOR_ANT','VL_SLD_APURADO','VL_TOT_DED','VL_ICMS_RECOLHER','VL_SLD_CREDOR_TRANSPORTAR','DEB_ESP'],\n  '9900': ['REG_BLC','QTD_REG_BLC']\n};\n\nconst records = [];\nlet lineNo = 0;\nfor (const line of lines) {\n  lineNo++;\n  if (!line.startsWith('|') || line.length < 5) continue;\n  const fields = line.split('|').slice(1, -1);\n  const reg = fields[0];\n  if (!reg) continue;\n  const bloco = reg.charAt(0);\n  const fieldNames = REG_FIELDS[reg] || [];\n  const fieldsObj = {};\n  fieldNames.forEach((name, idx) => { fieldsObj[name] = fields[idx + 1] || null; });\n  records.push({ job_id: jobId, bloco, reg, line_no: lineNo, fields: fieldsObj });\n}\n\nreturn { json: {\n  job_id: jobId,\n  qtd_registros: records.length,\n  records_payload: records\n}};"
+        },
+        "id": "7b59fd16-0213-496e-a21e-30ae4fe96483",
+        "name": "Parse SPED (pj)",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3488,
+          1952
+        ],
+        "alwaysOutputData": false
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "DELETE FROM audit_fiscal.sped_records WHERE job_id = ($1)::uuid;\n\nINSERT INTO audit_fiscal.sped_records (job_id, bloco, reg, line_no, fields)\nSELECT\n  ($1)::uuid,\n  (r->>'bloco'),\n  (r->>'reg'),\n  (r->>'line_no')::int,\n  (r->'fields')\nFROM jsonb_array_elements($2::jsonb) AS r;\n\nSELECT 'inserted'::text AS status, $3::int AS qtd_records;",
+          "options": {
+            "queryReplacement": "={{ $json.job_id }}, {{ JSON.stringify($json.records_payload) }}, {{ $json.qtd_registros }}"
+          }
+        },
+        "id": "bb858b61-4c3a-4b63-802e-2e1079e90a96",
+        "name": "Insert SPED Records (pj)",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3712,
+          1952
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT name FROM storage.objects\nWHERE bucket_id = 'audit-fiscal'\n  AND name LIKE 'jobs/' || $1::text || '/xmls/%'\nORDER BY name;",
+          "options": {
+            "queryReplacement": "={{ $('Extract Function Call').first().json.args.job_id }}"
+          }
+        },
+        "id": "34e46b51-a966-4410-ae3c-299edaf849f2",
+        "name": "List XMLs in Storage (pj)",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3904,
+          1952
+        ],
+        "alwaysOutputData": true,
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "url": "=https://vdjdcoybbqvodrlnjofz.supabase.co/storage/v1/object/audit-fiscal/{{ $json.name }}",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "options": {
+            "response": {
+              "response": {
+                "responseFormat": "text"
+              }
+            }
+          }
+        },
+        "id": "40280d1d-5f73-45bd-ac1b-3b8fa34a7ccd",
+        "name": "Download XML (pj)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          4400,
+          1968
+        ],
+        "retryOnFail": true,
+        "waitBetweenTries": 5000,
+        "credentials": {
+          "httpHeaderAuth": {
+            "id": "TfDJfDClZJoi4o8K",
+            "name": "Header Auth account"
+          }
+        },
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "options": {}
+        },
+        "id": "42eb6827-492a-46f3-92ac-6ac634ee90b4",
+        "name": "XML Parse (pj)",
+        "type": "n8n-nodes-base.xml",
+        "typeVersion": 1,
+        "position": [
+          4624,
+          1968
+        ],
+        "retryOnFail": true,
+        "waitBetweenTries": 5000,
+        "onError": "continueErrorOutput"
+      },
+      {
+        "parameters": {
+          "jsCode": "// ============================================================\n// Extract XML Fields - VERSAO 5 (NF-e + CT-e + Eventos + Hibrido)\n// ----------------------------------------------------------------------------\n// Mudancas v4 -> v5:\n//   + Suporte a CT-e (modelo 57) — antes era ignorado silenciosamente.\n//   + Detecta cteProc / CTe raiz e extrai de infCte.\n//   + Valores mapeados: vPrest.vTPrest -> vnf, vPrest.vRec -> vprod,\n//     ICMS do CT-e (qualquer subgrupo CSTxx) -> vicms.\n//   + Direction inferida via tomador (toma3/toma4) — fallback \"entrada\".\n//\n// Detecta 4 formatos:\n//   - procEventoNFe                  -> xml_eventos (SEFAZ padrao evento)\n//   - nfeProc.protNFe.infProt        -> xml_docs (SEFAZ padrao NF-e)\n//   - nfeProc.protNFe.infEvento      -> xml_docs (cancelada) + xml_eventos (embutido)\n//   - cteProc.protCTe.infProt        -> xml_docs (CT-e modelo 57)\n// Cada output sai com flag `_kind` ('evento' | 'nfe') pro IF separar.\n// CT-e usa _kind='nfe' pra cair no mesmo INSERT XML Docs (tem modelo 57 no enum).\n// ============================================================\n\nconst items = $input.all();\nconst jobId = $('Extract Function Call').first().json.args.job_id;\nconst out = [];\nconst seenChaves = new Set();\nconst seenEventos = new Set();\n\n// tpEvento SEFAZ -> enum audit_fiscal.event_type\nconst EVENT_TYPE_MAP = {\n  '110111': 'cancelamento',\n  '110110': 'cce',\n  '110140': 'epec',\n  '210200': 'manifestacao_confirmada',\n  '210210': 'manifestacao_ciencia',\n  '210220': 'manifestacao_desconhecida',\n  '210240': 'manifestacao_nao_realizada',\n};\n\nconst num = (v) => {\n  if (v === undefined || v === null || v === '') return null;\n  const n = parseFloat(String(v).replace(',', '.'));\n  return isNaN(n) ? null : n;\n};\nconst str = (v) => {\n  if (v === undefined || v === null) return null;\n  const s = String(v).trim();\n  return s === '' ? null : s;\n};\nconst intg = (v) => {\n  if (v === undefined || v === null || v === '') return null;\n  const n = parseInt(String(v), 10);\n  return isNaN(n) ? null : n;\n};\n\n// CT-e helpers — varre subgrupos ICMS (ICMS00, ICMS20, ICMS45, ICMS60, ICMS90, ICMSSN, ICMSOutraUF)\nconst extractCteIcms = (impICMS) => {\n  if (!impICMS || typeof impICMS !== 'object') return { vbc: null, vicms: null };\n  for (const key of Object.keys(impICMS)) {\n    const grp = impICMS[key];\n    if (grp && typeof grp === 'object' && (grp.vBC !== undefined || grp.vICMS !== undefined)) {\n      return { vbc: num(grp.vBC), vicms: num(grp.vICMS) };\n    }\n  }\n  return { vbc: null, vicms: null };\n};\n\n// helper: emite uma linha de evento (com dedupe por chave+tipo+seq)\nconst pushEvento = ({ chave, codEv, nSeq, dhEvento, protocolo, xCorrecao, xJust, rawObj }) => {\n  if (!chave || chave.length !== 44 || !codEv) return;\n  const key = `${chave}-${codEv}-${nSeq}`;\n  if (seenEventos.has(key)) return;\n  seenEventos.add(key);\n  out.push({ json: {\n    _kind:        'evento',\n    job_id:       jobId,\n    chave,\n    tp_evento:    EVENT_TYPE_MAP[codEv] || 'outro',\n    cod_evento:   codEv,\n    n_seq_evento: nSeq,\n    dh_evento:    dhEvento || null,\n    protocolo:    protocolo || null,\n    x_correcao:   xCorrecao || null,\n    x_just:       xJust || null,\n    raw:          JSON.stringify(rawObj),\n  }});\n};\n\nfor (const it of items) {\n  const data = it.json;\n\n  // ============================================================\n  // CASO 1: procEventoNFe (XML evento padrao SEFAZ separado)\n  // ============================================================\n  const procEvento = data.procEventoNFe;\n  if (procEvento) {\n    const evento    = procEvento.evento || {};\n    const infEvento = evento.infEvento || {};\n    const detEvento = infEvento.detEvento || {};\n    const retEvento = procEvento.retEvento?.infEvento || {};\n\n    pushEvento({\n      chave:    str(infEvento.chNFe),\n      codEv:    str(infEvento.tpEvento),\n      nSeq:     intg(infEvento.nSeqEvento) || 1,\n      dhEvento: retEvento.dhRegEvento || infEvento.dhEvento || null,\n      protocolo: str(retEvento.nProt) || str(detEvento.nProt),\n      xCorrecao: str(detEvento.xCorrecao),\n      xJust:     str(detEvento.xJust),\n      rawObj:    data,\n    });\n    continue;\n  }\n\n  // ============================================================\n  // CASO 4: CT-e modelo 57 (Conhecimento de Transporte Eletronico)\n  // ============================================================\n  const cteProc = data.cteProc || (data.CTe ? data : null);\n  if (cteProc) {\n    const CTe = cteProc.CTe || cteProc;\n    const infCte = CTe?.infCte;\n    if (!infCte) continue;\n\n    const idAttr = infCte['@Id'] || infCte.$?.Id || infCte.Id || '';\n    const chave = String(idAttr).replace(/^CTe/i, '').padStart(44, '0').slice(0, 44);\n    if (chave === '0'.repeat(44)) continue;\n    if (seenChaves.has(chave)) continue;\n    seenChaves.add(chave);\n\n    const ide       = infCte.ide || {};\n    const emit      = infCte.emit || {};\n    const rem       = infCte.rem || {};\n    const dest      = infCte.dest || {};\n    const vPrest    = infCte.vPrest || {};\n    const imp       = infCte.imp || {};\n    const enderEmit = emit.enderEmit || {};\n    const enderDest = dest.enderDest || {};\n    const protCte   = cteProc.protCTe?.infProt;\n\n    // status via cStat do protCTe\n    let cStat = '100';\n    let nProt = null;\n    let dhRec = null;\n    let xMot  = null;\n    if (protCte && protCte.cStat) {\n      cStat = String(protCte.cStat);\n      nProt = str(protCte.nProt);\n      dhRec = protCte.dhRecbto;\n      xMot  = str(protCte.xMotivo);\n    }\n    let status = 'autorizado';\n    if (cStat === '101' || cStat === '135')      status = 'cancelado';\n    else if (cStat === '102')                    status = 'inutilizado';\n    else if (cStat === '110' || cStat === '301') status = 'denegado';\n    else if (cStat !== '100')                    status = 'rejeitado';\n\n    // tomador: toma3.toma (0=remetente, 1=expedidor, 2=recebedor, 3=destinatario) ou toma4.toma com dados completos\n    // Direction simplificada: por padrao \"entrada\" (frete e custo).\n    // Se quiser refinar: comparar CNPJ emit/rem/dest com CNPJ do cliente do job.\n    const direction = 'entrada';\n\n    // ICMS — varre os subgrupos do imp.ICMS\n    const icms = extractCteIcms(imp.ICMS);\n    const vTotTrib = num(imp.vTotTrib);\n\n    out.push({ json: {\n      _kind:  'nfe',  // mesmo destino INSERT xml_docs\n      job_id: jobId,\n      chave,\n      modelo: '57',\n      serie:  str(ide.serie),\n      numero: str(ide.nCT),\n      status,\n      direction,\n      dh_emi:     ide.dhEmi || null,\n      dh_sai_ent: null,\n      emit_cnpj:  str(emit.CNPJ),\n      emit_cpf:   str(emit.CPF),\n      emit_xnome: str(emit.xNome),\n      emit_ie:    str(emit.IE),\n      emit_uf:    str(enderEmit.UF),\n      emit_crt:   str(emit.CRT),\n      dest_cnpj:  str(dest.CNPJ),\n      dest_cpf:   str(dest.CPF),\n      dest_xnome: str(dest.xNome),\n      dest_ie:    str(dest.IE),\n      dest_uf:    str(enderDest.UF),\n      dest_indiedest: str(dest.indIEDest),\n      // Valores: CT-e nao tem o leque ICMSTot da NF-e, mapeamos o essencial\n      vbc:        icms.vbc,\n      vicms:      icms.vicms,\n      vicmsdeson: null,\n      vfcp:       null,\n      vbcst:      null,\n      vst:        null,\n      vfcpst:     null,\n      vfcpstret:  null,\n      vprod:      num(vPrest.vRec),     // valor a receber pelo prestador\n      vfrete:     num(vPrest.vTPrest),  // valor total da prestacao\n      vseg:       null,\n      vdesc:      null,\n      vii:        null,\n      vipi:       null,\n      vipidevol:  null,\n      vpis:       null,\n      vcofins:    null,\n      voutro:     null,\n      vnf:        num(vPrest.vTPrest),  // total da CT-e (proxy do vNF)\n      vtottrib:   vTotTrib,\n      inf_ad_fisco: null,\n      inf_cpl:      null,\n      prot_cstat:   cStat,\n      raw:          JSON.stringify(data),\n    }});\n    continue;\n  }\n\n  // ============================================================\n  // CASO 2/3: NF-e (nfeProc/NFe), com possivel evento HIBRIDO\n  // ============================================================\n  const nfeProc = data.nfeProc || (data.NFe ? data : null);\n  if (!nfeProc) continue;\n\n  const NFe   = nfeProc.NFe || nfeProc;\n  const infNFe = NFe?.infNFe || data.infNFe;\n  if (!infNFe) continue;\n\n  const idAttr = infNFe['@Id'] || infNFe.$?.Id || infNFe.Id || '';\n  const chave = String(idAttr).replace(/^NFe/i, '').padStart(44,'0').slice(0,44);\n  if (chave === '0'.repeat(44)) continue;\n  if (seenChaves.has(chave)) continue;\n  seenChaves.add(chave);\n\n  const ide              = infNFe.ide || {};\n  const emit             = infNFe.emit || {};\n  const dest             = infNFe.dest || {};\n  const total            = infNFe.total?.ICMSTot || {};\n  const protNFeContainer = nfeProc.protNFe || {};\n  const infAdic          = infNFe.infAdic || {};\n  const enderEmit        = emit.enderEmit || {};\n  const enderDest        = dest.enderDest || {};\n\n  const modelo = String(ide.mod || '55');\n  if (!['55','65'].includes(modelo)) continue;  // 57 ja tratado acima\n\n  // ===== Detecta padrao SEFAZ (infProt) vs hibrido (infEvento embutido) =====\n  const infProt   = protNFeContainer.infProt;\n  const infEvHib  = protNFeContainer.infEvento;\n\n  let cStat = '100';\n  let nProt = null;\n  let dhRec = null;\n  let xMot  = null;\n  let formatoHibrido = false;\n\n  if (infProt && infProt.cStat) {\n    cStat = String(infProt.cStat);\n    nProt = str(infProt.nProt);\n    dhRec = infProt.dhRecbto;\n    xMot  = str(infProt.xMotivo);\n  } else if (infEvHib && infEvHib.cStat) {\n    cStat = String(infEvHib.cStat);\n    nProt = str(infEvHib.nProt);\n    dhRec = infEvHib.dhRegEvento;\n    xMot  = str(infEvHib.xMotivo);\n    formatoHibrido = true;\n  }\n\n  let status = 'autorizado';\n  if (cStat === '101' || cStat === '135')      status = 'cancelado';\n  else if (cStat === '102')                    status = 'inutilizado';\n  else if (cStat === '110' || cStat === '301') status = 'denegado';\n  else if (cStat !== '100')                    status = 'rejeitado';\n\n  // Emite a NF-e (xml_docs)\n  out.push({ json: {\n    _kind: 'nfe',\n    job_id: jobId, chave, modelo,\n    serie: str(ide.serie), numero: str(ide.nNF),\n    status, direction: ide.tpNF === '0' ? 'entrada' : 'saida',\n    dh_emi: ide.dhEmi || null, dh_sai_ent: ide.dhSaiEnt || null,\n    emit_cnpj: str(emit.CNPJ), emit_cpf: str(emit.CPF), emit_xnome: str(emit.xNome),\n    emit_ie: str(emit.IE), emit_uf: str(enderEmit.UF), emit_crt: str(emit.CRT),\n    dest_cnpj: str(dest.CNPJ), dest_cpf: str(dest.CPF), dest_xnome: str(dest.xNome),\n    dest_ie: str(dest.IE), dest_uf: str(enderDest.UF), dest_indiedest: str(dest.indIEDest),\n    vbc: num(total.vBC), vicms: num(total.vICMS), vicmsdeson: num(total.vICMSDeson),\n    vfcp: num(total.vFCP), vbcst: num(total.vBCST), vst: num(total.vST),\n    vfcpst: num(total.vFCPST), vfcpstret: num(total.vFCPSTRet),\n    vprod: num(total.vProd), vfrete: num(total.vFrete), vseg: num(total.vSeg),\n    vdesc: num(total.vDesc), vii: num(total.vII), vipi: num(total.vIPI),\n    vipidevol: num(total.vIPIDevol), vpis: num(total.vPIS), vcofins: num(total.vCOFINS),\n    voutro: num(total.vOutro), vnf: num(total.vNF), vtottrib: num(total.vTotTrib),\n    inf_ad_fisco: str(infAdic.infAdFisco), inf_cpl: str(infAdic.infCpl),\n    prot_cstat: cStat,\n    raw: JSON.stringify(data)\n  }});\n\n  // Se formato hibrido COM tpEvento, emite TAMBEM uma linha em xml_eventos\n  if (formatoHibrido && infEvHib.tpEvento) {\n    pushEvento({\n      chave,\n      codEv:    String(infEvHib.tpEvento),\n      nSeq:     intg(infEvHib.nSeqEvento) || 1,\n      dhEvento: infEvHib.dhRegEvento,\n      protocolo: nProt,\n      xCorrecao: null,\n      xJust:     xMot,\n      rawObj:    { origem: 'protNFe_infEvento_embutido', protNFe: protNFeContainer },\n    });\n  }\n}\n\nreturn out;\n"
+        },
+        "id": "aad0b548-51ed-4f4b-bacc-d70b4d2d467c",
+        "name": "Extract XML Fields (pj)",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          4848,
+          1952
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={\n  \"ok\": true,\n  \"tool_call_id\": \"{{ $('Extract Function Call').first().json.tool_call_id }}\",\n  \"function_name\": \"process_job\",\n  \"result\": {{ JSON.stringify($json.fn_process_job) }}\n}",
+          "options": {}
+        },
+        "id": "2099dd04-ab84-4128-80e6-af995b28bec3",
+        "name": "Respond process_job",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          5056,
+          1808
+        ]
+      },
+      {
+        "parameters": {
+          "batchSize": 50,
+          "options": {}
+        },
+        "id": "1ec7eb4f-5742-4c16-862c-b44b8e6bcbe3",
+        "name": "Loop in batches of ",
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 3,
+        "position": [
+          3024,
+          512
+        ]
+      },
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "audit-fiscal-tools",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "a390a7d2-eb34-4c00-9c68-04db53c74bf0",
+        "name": "Webhook (Tool Call)",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          1616,
+          1136
+        ],
+        "webhookId": "audit-fiscal-tools-webhook"
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ { ok: false, error: 'function_name não reconhecida', received: $('Extract Function Call').first().json.function_name } }}",
+          "options": {
+            "responseCode": 400
+          }
+        },
+        "id": "af44bbf5-4e4f-4f9a-ac95-98111239aafd",
+        "name": "Respond Unknown",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          3072,
+          2160
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ { ok: true, function: $('Extract Function Call').first().json.function_name, tool_call_id: $('Extract Function Call').first().json.tool_call_id, result: $json } }}",
+          "options": {}
+        },
+        "id": "9a56462d-f643-48b1-ad2c-00ee402e1ca0",
+        "name": "Respond to Webhook",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          4352,
+          1088
+        ]
+      },
+      {
+        "parameters": {
+          "jsCode": "// ============================================================\n// Extract XML Fields - VERSÃO 2 (cabeçalho completo)\n// Extrai campos do XML parseado para insert no banco\n// \n// Campos novos (Fase 1):\n//   - prot_cstat (status SEFAZ)\n//   - vbc, vicms, vicmsdeson, vbcst, vst (totais ICMS)\n//   - vprod, vfrete, vseg, vdesc, voutro (totais)\n//   - vii, vipi, vipidevol (importação/IPI)\n//   - vpis, vcofins (PIS/COFINS)\n//   - dh_sai_ent (data saída/entrada)\n//   - emit_ie, dest_ie, dest_indiedest\n//   - inf_ad_fisco, inf_cpl\n//   - raw: JSON completo do XML para debugging\n// ============================================================\n\nconst items = $input.all();\nconst jobId = $('Extract Function Call').first().json.args.job_id;\nconst out = [];\nconst seenChaves = new Set();  // dedupe dentro do batch\n\n// Helpers\nconst num = (v) => {\n  if (v === undefined || v === null || v === '') return null;\n  const n = parseFloat(String(v).replace(',', '.'));\n  return isNaN(n) ? null : n;\n};\n\nconst str = (v) => {\n  if (v === undefined || v === null) return null;\n  const s = String(v).trim();\n  return s === '' ? null : s;\n};\n\nfor (const it of items) {\n  const data = it.json;\n  \n  // Filtra apenas estruturas suportadas (NF-e/NFC-e)\n  const nfeProc = data.nfeProc || (data.NFe ? data : null);\n  if (!nfeProc) continue;\n  \n  const NFe = nfeProc.NFe || nfeProc;\n  const infNFe = NFe?.infNFe || data.infNFe;\n  if (!infNFe) continue;\n\n  // ===== Chave =====\n  const idAttr = infNFe['@Id'] || infNFe.$?.Id || infNFe.Id || '';\n  const chave = String(idAttr).replace(/^NFe/i, '').padStart(44,'0').slice(0,44);\n  if (chave === '0'.repeat(44)) continue;\n  if (seenChaves.has(chave)) continue;\n  seenChaves.add(chave);\n\n  // ===== Estruturas =====\n  const ide = infNFe.ide || {};\n  const emit = infNFe.emit || {};\n  const dest = infNFe.dest || {};\n  const total = infNFe.total?.ICMSTot || {};\n  const protocolo = nfeProc.protNFe?.infProt || {};\n  const infAdic = infNFe.infAdic || {};\n  const enderEmit = emit.enderEmit || {};\n  const enderDest = dest.enderDest || {};\n\n  // ===== Modelo (filtra 55, 65, 57) =====\n  const modelo = String(ide.mod || '55');\n  if (!['55', '65', '57'].includes(modelo)) continue;\n\n  // ===== Status (com prot_cstat para XC008) =====\n  const cStat = String(protocolo.cStat || '100');\n  let status = 'autorizado';\n  if (cStat === '101' || cStat === '135') status = 'cancelado';\n  else if (cStat === '102') status = 'inutilizado';\n  else if (cStat === '110' || cStat === '301') status = 'denegado';\n  else if (cStat !== '100') status = 'rejeitado';\n\n  out.push({ json: {\n    job_id: jobId,\n    chave,\n    modelo,\n    serie: str(ide.serie),\n    numero: str(ide.nNF),\n    status,\n    direction: ide.tpNF === '0' ? 'entrada' : 'saida',\n    \n    // Datas\n    dh_emi: ide.dhEmi || null,\n    dh_sai_ent: ide.dhSaiEnt || null,\n    \n    // Emitente\n    emit_cnpj: str(emit.CNPJ),\n    emit_cpf: str(emit.CPF),\n    emit_xnome: str(emit.xNome),\n    emit_ie: str(emit.IE),\n    emit_uf: str(enderEmit.UF),\n    emit_crt: str(emit.CRT),\n    \n    // Destinatário\n    dest_cnpj: str(dest.CNPJ),\n    dest_cpf: str(dest.CPF),\n    dest_xnome: str(dest.xNome),\n    dest_ie: str(dest.IE),\n    dest_uf: str(enderDest.UF),\n    dest_indiedest: str(dest.indIEDest),\n    \n    // Totais ICMS\n    vbc: num(total.vBC),\n    vicms: num(total.vICMS),\n    vicmsdeson: num(total.vICMSDeson),\n    vfcp: num(total.vFCP),\n    vbcst: num(total.vBCST),\n    vst: num(total.vST),\n    vfcpst: num(total.vFCPST),\n    vfcpstret: num(total.vFCPSTRet),\n    \n    // Totais valores\n    vprod: num(total.vProd),\n    vfrete: num(total.vFrete),\n    vseg: num(total.vSeg),\n    vdesc: num(total.vDesc),\n    vii: num(total.vII),\n    vipi: num(total.vIPI),\n    vipidevol: num(total.vIPIDevol),\n    vpis: num(total.vPIS),\n    vcofins: num(total.vCOFINS),\n    voutro: num(total.vOutro),\n    vnf: num(total.vNF),\n    vtottrib: num(total.vTotTrib),\n    \n    // Informações adicionais\n    inf_ad_fisco: str(infAdic.infAdFisco),\n    inf_cpl: str(infAdic.infCpl),\n    \n    // ⚠️ NOVO: status SEFAZ (para XC008)\n    prot_cstat: cStat,\n    \n    // ⚠️ NOVO: salva o JSON completo para debug futuro\n    raw: JSON.stringify(data)\n  }});\n}\n\nreturn out;"
+        },
+        "id": "a55e52ea-a6d7-4725-91ec-a6015f1e8c16",
+        "name": "Extract XML Fields",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3680,
+          528
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "INSERT INTO audit_fiscal.xml_docs\n  (job_id, chave, modelo, serie, numero, status, direction,\n   dh_emi, dh_sai_ent,\n   emit_cnpj, emit_cpf, emit_xnome, emit_ie, emit_uf, emit_crt,\n   dest_cnpj, dest_cpf, dest_xnome, dest_ie, dest_uf, dest_indiedest,\n   vbc, vicms, vicmsdeson, vfcp, vbcst, vst, vfcpst, vfcpstret,\n   vprod, vfrete, vseg, vdesc, vii, vipi, vipidevol,\n   vpis, vcofins, voutro, vnf, vtottrib,\n   inf_ad_fisco, inf_cpl, prot_cstat, raw)\nSELECT\n  (d->>'job_id')::uuid,\n  d->>'chave',\n  (d->>'modelo')::audit_fiscal.doc_model,\n  d->>'serie',\n  d->>'numero',\n  (d->>'status')::audit_fiscal.doc_status,\n  (d->>'direction')::audit_fiscal.doc_direction,\n  NULLIF(d->>'dh_emi','')::timestamptz,\n  NULLIF(d->>'dh_sai_ent','')::timestamptz,\n  d->>'emit_cnpj', d->>'emit_cpf', d->>'emit_xnome',\n  d->>'emit_ie', d->>'emit_uf', d->>'emit_crt',\n  d->>'dest_cnpj', d->>'dest_cpf', d->>'dest_xnome',\n  d->>'dest_ie', d->>'dest_uf', d->>'dest_indiedest',\n  NULLIF(d->>'vbc','')::numeric, NULLIF(d->>'vicms','')::numeric, NULLIF(d->>'vicmsdeson','')::numeric,\n  NULLIF(d->>'vfcp','')::numeric, NULLIF(d->>'vbcst','')::numeric, NULLIF(d->>'vst','')::numeric,\n  NULLIF(d->>'vfcpst','')::numeric, NULLIF(d->>'vfcpstret','')::numeric,\n  NULLIF(d->>'vprod','')::numeric, NULLIF(d->>'vfrete','')::numeric, NULLIF(d->>'vseg','')::numeric,\n  NULLIF(d->>'vdesc','')::numeric, NULLIF(d->>'vii','')::numeric, NULLIF(d->>'vipi','')::numeric,\n  NULLIF(d->>'vipidevol','')::numeric,\n  NULLIF(d->>'vpis','')::numeric, NULLIF(d->>'vcofins','')::numeric, NULLIF(d->>'voutro','')::numeric,\n  NULLIF(d->>'vnf','')::numeric, NULLIF(d->>'vtottrib','')::numeric,\n  d->>'inf_ad_fisco', d->>'inf_cpl', d->>'prot_cstat',\n  NULLIF(d->>'raw','')::jsonb\nFROM jsonb_array_elements($1::jsonb) AS d\nON CONFLICT (job_id, chave) DO UPDATE SET\n  status = EXCLUDED.status,\n  prot_cstat = EXCLUDED.prot_cstat,\n  vnf = EXCLUDED.vnf,\n  vbc = EXCLUDED.vbc,\n  vicms = EXCLUDED.vicms,\n  vbcst = EXCLUDED.vbcst,\n  vst = EXCLUDED.vst,\n  vprod = EXCLUDED.vprod,\n  vipi = EXCLUDED.vipi,\n  vpis = EXCLUDED.vpis,\n  vcofins = EXCLUDED.vcofins,\n  vtottrib = EXCLUDED.vtottrib,\n  raw = EXCLUDED.raw;",
+          "options": {
+            "queryReplacement": "={{ JSON.stringify($input.all().map(i => i.json)) }}"
+          }
+        },
+        "id": "33eccf90-346d-48b2-b4d3-92328865388f",
+        "name": "Insert XML Docs (batch)",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3888,
+          528
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "options": {}
+        },
+        "id": "af6bd49b-c8fb-45ae-adb6-eebe41c513ef",
+        "name": "XML Parse",
+        "type": "n8n-nodes-base.xml",
+        "typeVersion": 1,
+        "position": [
+          3456,
+          528
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "INSERT INTO audit_fiscal.jobs (cnpj, razao_social, uf, periodo_ini, periodo_fim, sped_type, status)\nVALUES ($1, $2, $3, $4::date, $5::date, COALESCE($6,'EFD_ICMS_IPI')::audit_fiscal.sped_type, 'pending')\nRETURNING id AS job_id;",
+          "options": {
+            "queryReplacement": "={{ $json.args.cnpj }}, {{ $json.args.razao_social || null }}, {{ $json.args.uf || null }}, {{ $json.args.periodo_ini }}, {{ $json.args.periodo_fim }}, {{ $json.args.sped_type || 'EFD_ICMS_IPI' }}"
+          }
+        },
+        "id": "852bafd9-8258-4c22-8753-56222527c7cd",
+        "name": "1. create_audit_job",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          2816,
+          160
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT name, (metadata->>'size')::bigint AS size\nFROM storage.objects\nWHERE bucket_id = 'audit-fiscal'\n  AND name LIKE 'jobs/' || $1::text || '/sped/%'\nLIMIT 1;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}"
+          }
+        },
+        "id": "a96faba1-d1b5-45e8-99c9-014c3472ac48",
+        "name": "List SPED in Storage",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          2816,
+          336
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT name FROM storage.objects\nWHERE bucket_id = 'audit-fiscal'\n  AND name LIKE 'jobs/' || $1::text || '/xmls/%'\nORDER BY name;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}"
+          }
+        },
+        "id": "b431d30f-54c1-46d3-970d-48927cf15988",
+        "name": "List XMLs in Storage",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          2816,
+          512
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "url": "=https://vdjdcoybbqvodrlnjofz.supabase.co/storage/v1/object/audit-fiscal/{{ $json.name }}",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "options": {
+            "response": {
+              "response": {
+                "responseFormat": "text"
+              }
+            }
+          }
+        },
+        "id": "c1e3c3be-c37d-4491-8d46-c8dececd37a8",
+        "name": "Download SPED",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3008,
+          336
+        ],
+        "credentials": {
+          "httpHeaderAuth": {
+            "id": "TfDJfDClZJoi4o8K",
+            "name": "Header Auth account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "// Parser de SPED — recebe texto bruto, retorna registros estruturados\nconst content = $input.first().json.data || $input.first().json.body || '';\nconst lines = content.split(/\\r?\\n/);\nconst jobId = $('Extract Function Call').first().json.args.job_id;\n\nconst REG_FIELDS = {\n  '0000': ['COD_VER','COD_FIN','DT_INI','DT_FIN','NOME','CNPJ','CPF','UF','IE','COD_MUN','IM','SUFRAMA','IND_PERFIL','IND_ATIV'],\n  '0150': ['COD_PART','NOME','COD_PAIS','CNPJ','CPF','IE','COD_MUN','SUFRAMA','END','NUM','COMPL','BAIRRO'],\n  '0200': ['COD_ITEM','DESCR_ITEM','COD_BARRA','COD_ANT_ITEM','UNID_INV','TIPO_ITEM','COD_NCM','EX_IPI','COD_GEN','COD_LST','ALIQ_ICMS','CEST'],\n  'C100': ['IND_OPER','IND_EMIT','COD_PART','COD_MOD','COD_SIT','SER','NUM_DOC','CHV_NFE','DT_DOC','DT_E_S','VL_DOC','IND_PGTO','VL_DESC','VL_ABAT_NT','VL_MERC','IND_FRT','VL_FRT','VL_SEG','VL_OUT_DA','VL_BC_ICMS','VL_ICMS','VL_BC_ICMS_ST','VL_ICMS_ST','VL_IPI','VL_PIS','VL_COFINS','VL_PIS_ST','VL_COFINS_ST'],\n  'C170': ['NUM_ITEM','COD_ITEM','DESCR_COMPL','QTD','UNID','VL_ITEM','VL_DESC','IND_MOV','CST_ICMS','CFOP','COD_NAT','VL_BC_ICMS','ALIQ_ICMS','VL_ICMS','VL_BC_ICMS_ST','ALIQ_ST','VL_ICMS_ST','IND_APUR','CST_IPI','COD_ENQ','VL_BC_IPI','ALIQ_IPI','VL_IPI','CST_PIS','VL_BC_PIS','ALIQ_PIS','QUANT_BC_PIS','ALIQ_PIS_R','VL_PIS','CST_COFINS','VL_BC_COFINS','ALIQ_COFINS','QUANT_BC_COFINS','ALIQ_COFINS_R','VL_COFINS','COD_CTA'],\n  'C190': ['CST_ICMS','CFOP','ALIQ_ICMS','VL_OPR','VL_BC_ICMS','VL_ICMS','VL_BC_ICMS_ST','VL_ICMS_ST','VL_RED_BC','VL_IPI','COD_OBS'],\n  'D100': ['IND_OPER','IND_EMIT','COD_PART','COD_MOD','COD_SIT','SER','SUB','NUM_DOC','CHV_CTE','DT_DOC','DT_A_P','TP_CT','CHV_CTE_REF','VL_DOC','VL_DESC','IND_FRT','VL_SERV','VL_BC_ICMS','VL_ICMS','VL_NT','COD_INF','COD_CTA'],\n  'E110': ['VL_TOT_DEBITOS','VL_AJ_DEBITOS','VL_TOT_AJ_DEBITOS','VL_ESTORNOS_CRED','VL_TOT_CREDITOS','VL_AJ_CREDITOS','VL_TOT_AJ_CREDITOS','VL_ESTORNOS_DEB','VL_SLD_CREDOR_ANT','VL_SLD_APURADO','VL_TOT_DED','VL_ICMS_RECOLHER','VL_SLD_CREDOR_TRANSPORTAR','DEB_ESP'],\n  '9900': ['REG_BLC','QTD_REG_BLC']\n};\n\nconst records = [];\nlet lineNo = 0;\nfor (const line of lines) {\n  lineNo++;\n  if (!line.startsWith('|') || line.length < 5) continue;\n  const fields = line.split('|').slice(1, -1);\n  const reg = fields[0];\n  if (!reg) continue;\n  const bloco = reg.charAt(0);\n  const fieldNames = REG_FIELDS[reg] || [];\n  const fieldsObj = {};\n  fieldNames.forEach((name, idx) => { fieldsObj[name] = fields[idx + 1] || null; });\n  records.push({ job_id: jobId, bloco, reg, line_no: lineNo, fields: fieldsObj });\n}\n\nreturn { json: {\n  job_id: jobId,\n  qtd_registros: records.length,\n  records_payload: records\n}};"
+        },
+        "id": "5619df16-9473-4342-80f1-9ab73bf911ed",
+        "name": "Parse SPED",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3232,
+          336
+        ]
+      },
+      {
+        "parameters": {
+          "url": "=https://vdjdcoybbqvodrlnjofz.supabase.co/storage/v1/object/audit-fiscal/{{ $json.name }}",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "options": {
+            "response": {
+              "response": {
+                "responseFormat": "text"
+              }
+            }
+          }
+        },
+        "id": "f54b2434-bc28-424e-bcf1-4d8588a01af8",
+        "name": "Download XML",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3232,
+          528
+        ],
+        "credentials": {
+          "httpHeaderAuth": {
+            "id": "TfDJfDClZJoi4o8K",
+            "name": "Header Auth account"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "DELETE FROM audit_fiscal.sped_records WHERE job_id = ($1)::uuid;\n\nINSERT INTO audit_fiscal.sped_records (job_id, bloco, reg, line_no, fields)\nSELECT\n  ($1)::uuid,\n  (r->>'bloco'),\n  (r->>'reg'),\n  (r->>'line_no')::int,\n  (r->'fields')\nFROM jsonb_array_elements($2::jsonb) AS r;\n\nSELECT 'inserted'::text AS status, $3::int AS qtd_records;",
+          "options": {
+            "queryReplacement": "={{ $json.job_id }}, {{ JSON.stringify($json.records_payload) }}, {{ $json.qtd_registros }}"
+          }
+        },
+        "id": "2e9aa533-76b3-458b-90a6-d860f91451d0",
+        "name": "Insert SPED Records",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3456,
+          336
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "// Stub para eventos — replicar a estrutura de XMLs adaptando para xml_eventos\n// (lista, baixa em batches, parseia procEventoNFe, insere)\nreturn { json: { status: 'stub', message: 'Estrutura idêntica a ingest_xml_from_storage adaptada para xml_eventos. Ver README.' } };"
+        },
+        "id": "ce7ffdc3-56da-4977-afd0-846bb6f62856",
+        "name": "ingest_events_from_storage (stub)",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3024,
+          720
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT * FROM audit_fiscal.v_job_resumo WHERE job_id = $1::uuid;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}"
+          }
+        },
+        "id": "94ecb10b-1ab0-409c-bf6b-1dd9854c4696",
+        "name": "5. get_job_summary",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3248,
+          816
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const args = $input.first().json.args;\nconst sql = (args.sql || '').trim();\nconst maxRows = Math.min(args.max_rows || 100, 1000);\nconst forbidden = /\\b(insert|update|delete|drop|alter|truncate|grant|revoke|create|copy|vacuum|analyze)\\b/i;\n\n// helper: resposta estruturada de bloqueio (não joga exception)\nconst blocked = (reason) => [{\n  json: {\n    ok: false,\n    blocked: true,\n    blocked_reason: reason,\n    original_query: sql,\n  }\n}];\n\nif (!sql.match(/^\\s*select\\b/i))   return blocked('Apenas SELECT permitido');\nif (forbidden.test(sql))           return blocked('Keyword proibida detectada');\nif (sql.includes(';'))             return blocked('Múltiplas statements não permitidas');\nif (!/audit_fiscal\\./i.test(sql))  return blocked('Query deve referenciar tabelas/views do schema audit_fiscal');\n\nreturn [{\n  json: {\n    ok: true,\n    blocked: false,\n    sql: `${sql} LIMIT ${maxRows}`,\n    params: args.params || [],\n  }\n}];"
+        },
+        "id": "bdf3961f-e9b5-4413-9b16-56c7348de669",
+        "name": "Sanitize SQL",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2896,
+          992
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "{{ $json.sql }}",
+          "options": {
+            "queryReplacement": "={{ ($json.params || []).join(', ') }}"
+          }
+        },
+        "id": "ed043072-9574-42cd-b8b6-9ff287631fd5",
+        "name": "6. query_database",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3456,
+          912
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT chave, sped_vl_doc, xml_vnf, diff_total,\n       sped_vl_icms, xml_vicms, diff_icms,\n       sped_vl_ipi, xml_vipi, diff_ipi,\n       sped_vl_icms_st, xml_vst, diff_icms_st\nFROM audit_fiscal.v_comparativo_chave\nWHERE job_id = $1::uuid\n  AND (ABS(diff_total) > $2 OR ABS(diff_icms) > $2\n    OR ABS(diff_ipi) > $2 OR ABS(diff_icms_st) > $2)\nORDER BY ABS(diff_total) + ABS(diff_icms) + ABS(diff_ipi) + ABS(diff_icms_st) DESC\nLIMIT $3;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}, {{ $json.args.tolerance_brl || 0.01 }}, {{ $json.args.limit || 50 }}"
+          }
+        },
+        "id": "eb960c53-c7f3-4a77-94e6-78227e31f25c",
+        "name": "7. compare_documents_by_key",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3936,
+          1088
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT\n  (SELECT jsonb_build_object('qtd', COUNT(*), 'soma', COALESCE(SUM(vnf),0))\n     FROM audit_fiscal.v_xml_sem_sped WHERE job_id = $1::uuid) AS xml_sem_sped,\n  (SELECT jsonb_build_object('qtd', COUNT(*), 'soma', COALESCE(SUM(vl_doc),0))\n     FROM audit_fiscal.v_sped_sem_xml WHERE job_id = $1::uuid) AS sped_sem_xml,\n  (SELECT jsonb_agg(row_to_json(t)) FROM (\n     SELECT chave, modelo::text, numero, emit_xnome, vnf, dh_emi\n       FROM audit_fiscal.v_xml_sem_sped\n      WHERE job_id = $1::uuid\n      ORDER BY vnf DESC NULLS LAST LIMIT $2) t) AS amostra_xml,\n  (SELECT jsonb_agg(row_to_json(t)) FROM (\n     SELECT chave, modelo, num_doc, dt_doc, vl_doc, cod_sit\n       FROM audit_fiscal.v_sped_sem_xml\n      WHERE job_id = $1::uuid\n      ORDER BY vl_doc DESC NULLS LAST LIMIT $2) t) AS amostra_sped;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}, {{ $json.args.limit_per_side || 50 }}"
+          }
+        },
+        "id": "ad5efe9e-6070-483c-a76f-cdeb94f215d9",
+        "name": "8. find_missing_documents",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3680,
+          1280
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT audit_fiscal.fn_recalculate_e110($1::uuid) AS icms,\n       audit_fiscal.fn_recalculate_e210($1::uuid) AS icms_st;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}"
+          }
+        },
+        "id": "338a615a-a6f6-4c34-b5a4-f2fdc21ea2c1",
+        "name": "9. recalculate_apuration",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3520,
+          1424
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT audit_fiscal.fn_run_all_validations($1::uuid) AS resultado;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}"
+          }
+        },
+        "id": "a3e0163c-0965-4fb5-a5b3-9e7bb3f72f40",
+        "name": "10. validate_fiscal_rules",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3344,
+          1520
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "INSERT INTO audit_fiscal.findings\n  (job_id, chave, bloco, registro, campo, categoria, descricao,\n   valor_sped, valor_xml, diferenca, severidade, fundamento, acao_corretiva, impacto_brl)\nSELECT $1::uuid, f->>'chave', f->>'bloco', f->>'registro', f->>'campo',\n       f->>'categoria', f->>'descricao', f->>'valor_sped', f->>'valor_xml',\n       (f->>'diferenca')::numeric,\n       (f->>'severidade')::audit_fiscal.severity,\n       f->>'fundamento', f->>'acao_corretiva',\n       COALESCE((f->>'impacto_brl')::numeric, 0)\nFROM jsonb_array_elements($2::jsonb) AS f\nRETURNING id;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}, {{ JSON.stringify($json.args.findings || []) }}"
+          }
+        },
+        "id": "7e7752f1-e36d-4dcb-8f8b-00eace6ce6fe",
+        "name": "11. register_findings_bulk",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3184,
+          1632
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SELECT audit_fiscal.fn_generate_report_metrics($1::uuid, $2::int) AS metrics;",
+          "options": {
+            "queryReplacement": "={{ $json.args.job_id }}, {{ $json.args.include_top_n_findings || 20 }}"
+          }
+        },
+        "id": "44ced0f1-a2a9-4608-8326-0f0a69212fc0",
+        "name": "12. generate_audit_report",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3072,
+          1760
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "assignments": {
+            "assignments": [
+              {
+                "id": "fn",
+                "name": "function_name",
+                "value": "={{ $json.body.function_name }}",
+                "type": "string"
+              },
+              {
+                "id": "args",
+                "name": "args",
+                "value": "={{ $json.body.args || {} }}",
+                "type": "object"
+              },
+              {
+                "id": "tcid",
+                "name": "tool_call_id",
+                "value": "={{ $json.body.tool_call_id || '' }}",
+                "type": "string"
+              }
+            ]
+          },
+          "options": {
+            "ignoreConversionErrors": true
+          }
+        },
+        "id": "959ae06b-b7f9-450c-9cce-fc37df5edcbe",
+        "name": "Extract Function Call",
+        "type": "n8n-nodes-base.set",
+        "typeVersion": 3.4,
+        "position": [
+          2112,
+          1120
+        ]
+      },
+      {
+        "parameters": {
+          "rules": {
+            "values": [
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "create_audit_job",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "6946548a-a68c-478d-89d2-2371b2d71993"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "create_audit_job"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "ingest_sped_from_storage",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "ebb466a8-df87-411c-9c54-45e48709ebb2"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "ingest_sped_from_storage"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "ingest_xml_from_storage",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "7eebfb8a-93de-4cb5-a9f5-dae1820acaad"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "ingest_xml_from_storage"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "ingest_events_from_storage",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "f8cc15cb-e50d-4052-a7b0-13b6a3cedfca"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "ingest_events_from_storage"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "get_job_summary",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "b79dfae3-756a-4ea7-9d92-60953384b96c"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "get_job_summary"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "query_database",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "ad23665b-c91a-4122-b0f1-43228f4bd00a"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "query_database"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "compare_documents_by_key",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "e0188c2b-e199-4ec3-a1ba-7ad7ed12df7f"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "compare_documents_by_key"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "find_missing_documents",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "530f4c85-089d-46e8-aec3-df932f56a82c"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "find_missing_documents"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "recalculate_apuration",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "b9bd21ed-bbf0-471c-aa00-20a8decc022c"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "recalculate_apuration"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "validate_fiscal_rules",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "f9fc7f0b-b2fe-45d8-a08c-9737392e06ac"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "validate_fiscal_rules"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "register_findings_bulk",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "be1a2663-9466-490b-ad8d-e57794da5f44"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "register_findings_bulk"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "generate_audit_report",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "958dd3ac-7798-47b8-b451-4c1604caabd5"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "generate_audit_report"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "process_job",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      },
+                      "id": "bf930e59-77ba-413b-aa2c-5a7b6b355277"
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "process_job"
+              },
+              {
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "loose",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "id": "2a995f45-7a27-42d9-918c-08850b2adc48",
+                      "leftValue": "={{ $json.function_name }}",
+                      "rightValue": "reprocess_job",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      }
+                    }
+                  ],
+                  "combinator": "and"
+                },
+                "renameOutput": true,
+                "outputKey": "reprocess_job"
+              }
+            ]
+          },
+          "looseTypeValidation": true,
+          "options": {
+            "fallbackOutput": "extra"
+          }
+        },
+        "id": "3a8b75d6-c249-4118-96f2-162313949526",
+        "name": "Route by Function",
+        "type": "n8n-nodes-base.switch",
+        "typeVersion": 3.2,
+        "position": [
+          2368,
+          912
+        ]
+      },
+      {
+        "parameters": {
+          "batchSize": 20,
+          "options": {}
+        },
+        "id": "fb8cc75e-ed4b-4d5a-8840-ca8272951c10",
+        "name": "Loop in batches of 20 (pj)",
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 3,
+        "position": [
+          4112,
+          1952
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "sanitize-ok-check",
+                "leftValue": "={{ $json.ok }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {
+            "ignoreCase": false
+          }
+        },
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          3104,
+          992
+        ],
+        "id": "7236f25e-ecef-48b3-a86e-3465cdb170ba",
+        "name": "SQL Validado?"
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "INSERT INTO audit_fiscal.sql_blocks (tool_call_id, blocked_reason, original_query, blocked_at) VALUES ($1, $2, $3, NOW()) RETURNING id",
+          "options": {
+            "queryReplacement": "=={{ $('Webhook (Tool Call)').item.json.body.tool_call_id || 'unknown' }},={{ $json.blocked_reason }},={{ $json.original_query }}"
+          }
+        },
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          3344,
+          1152
+        ],
+        "id": "4189be8e-314e-4c35-a62b-7ce991df0daf",
+        "name": "Log Block",
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "jsCode": "const input = $('SQL Validado?').item.json;\nconst blockId = $input.first().json.id;\nconst toolCallId = $('Webhook (Tool Call)').item.json.body?.tool_call_id || 'unknown';\n\nreturn [{\n  json: {\n    type: 'tool_result',\n    tool_call_id: toolCallId,\n    is_error: true,\n    content: [{\n      type: 'text',\n      text: `Query bloqueada pelo sanitizador: ${input.blocked_reason}. Reformule a consulta seguindo as regras (apenas SELECT, sem keywords proibidas, statement único, deve referenciar schema audit_fiscal). Block ID: ${blockId}.`\n    }]\n  }\n}];"
+        },
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3552,
+          1152
+        ],
+        "id": "06339450-3939-499e-b622-bd817f1d62ba",
+        "name": "Build Block Result"
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "kind-evento-check-pj",
+                "leftValue": "={{ $json._kind }}",
+                "rightValue": "evento",
+                "operator": {
+                  "type": "string",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "19112852-ed18-4103-a744-7dc1af4170eb",
+        "name": "É Evento? (pj)",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          5056,
+          1952
+        ]
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "INSERT INTO audit_fiscal.xml_eventos\n  (job_id, doc_id, chave, tp_evento, cod_evento, n_seq_evento,\n   dh_evento, protocolo, x_correcao, x_just, raw)\nSELECT\n  (e->>'job_id')::uuid,\n  (SELECT xd.id FROM audit_fiscal.xml_docs xd\n     WHERE xd.job_id = (e->>'job_id')::uuid AND xd.chave = e->>'chave'\n     LIMIT 1) AS doc_id,\n  e->>'chave',\n  (e->>'tp_evento')::audit_fiscal.event_type,\n  e->>'cod_evento',\n  NULLIF(e->>'n_seq_evento','')::int,\n  NULLIF(e->>'dh_evento','')::timestamptz,\n  e->>'protocolo',\n  e->>'x_correcao',\n  e->>'x_just',\n  NULLIF(e->>'raw','')::jsonb\nFROM jsonb_array_elements($1::jsonb) AS e\nON CONFLICT (job_id, chave, tp_evento, n_seq_evento) DO UPDATE SET\n  doc_id     = COALESCE(EXCLUDED.doc_id, audit_fiscal.xml_eventos.doc_id),\n  dh_evento  = EXCLUDED.dh_evento,\n  protocolo  = EXCLUDED.protocolo,\n  x_correcao = EXCLUDED.x_correcao,\n  x_just     = EXCLUDED.x_just,\n  raw        = EXCLUDED.raw;",
+          "options": {
+            "queryReplacement": "={{ JSON.stringify($input.all().map(i => i.json)) }}"
+          }
+        },
+        "id": "315203f0-c31e-428a-aa8e-0a4786c87ab0",
+        "name": "Insert XML Eventos (batch) (pj)",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          5360,
+          1936
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "INSERT INTO audit_fiscal.xml_docs\n  (job_id, chave, modelo, serie, numero, status, direction,\n   dh_emi, dh_sai_ent,\n   emit_cnpj, emit_cpf, emit_xnome, emit_ie, emit_uf, emit_crt,\n   dest_cnpj, dest_cpf, dest_xnome, dest_ie, dest_uf, dest_indiedest,\n   vbc, vicms, vicmsdeson, vfcp, vbcst, vst, vfcpst, vfcpstret,\n   vprod, vfrete, vseg, vdesc, vii, vipi, vipidevol,\n   vpis, vcofins, voutro, vnf, vtottrib,\n   inf_ad_fisco, inf_cpl, prot_cstat, raw)\nSELECT\n  (d->>'job_id')::uuid,\n  d->>'chave',\n  (d->>'modelo')::audit_fiscal.doc_model,\n  d->>'serie',\n  d->>'numero',\n  (d->>'status')::audit_fiscal.doc_status,\n  (d->>'direction')::audit_fiscal.doc_direction,\n  NULLIF(d->>'dh_emi','')::timestamptz,\n  NULLIF(d->>'dh_sai_ent','')::timestamptz,\n  d->>'emit_cnpj', d->>'emit_cpf', d->>'emit_xnome',\n  d->>'emit_ie', d->>'emit_uf', d->>'emit_crt',\n  d->>'dest_cnpj', d->>'dest_cpf', d->>'dest_xnome',\n  d->>'dest_ie', d->>'dest_uf', d->>'dest_indiedest',\n  NULLIF(d->>'vbc','')::numeric, NULLIF(d->>'vicms','')::numeric, NULLIF(d->>'vicmsdeson','')::numeric,\n  NULLIF(d->>'vfcp','')::numeric, NULLIF(d->>'vbcst','')::numeric, NULLIF(d->>'vst','')::numeric,\n  NULLIF(d->>'vfcpst','')::numeric, NULLIF(d->>'vfcpstret','')::numeric,\n  NULLIF(d->>'vprod','')::numeric, NULLIF(d->>'vfrete','')::numeric, NULLIF(d->>'vseg','')::numeric,\n  NULLIF(d->>'vdesc','')::numeric, NULLIF(d->>'vii','')::numeric, NULLIF(d->>'vipi','')::numeric,\n  NULLIF(d->>'vipidevol','')::numeric,\n  NULLIF(d->>'vpis','')::numeric, NULLIF(d->>'vcofins','')::numeric, NULLIF(d->>'voutro','')::numeric,\n  NULLIF(d->>'vnf','')::numeric, NULLIF(d->>'vtottrib','')::numeric,\n  d->>'inf_ad_fisco', d->>'inf_cpl', d->>'prot_cstat',\n  NULLIF(d->>'raw','')::jsonb\nFROM jsonb_array_elements($1::jsonb) AS d\nON CONFLICT (job_id, chave) DO UPDATE SET\n  status = EXCLUDED.status,\n  prot_cstat = EXCLUDED.prot_cstat,\n  vnf = EXCLUDED.vnf,\n  vbc = EXCLUDED.vbc,\n  vicms = EXCLUDED.vicms,\n  vbcst = EXCLUDED.vbcst,\n  vst = EXCLUDED.vst,\n  vprod = EXCLUDED.vprod,\n  vipi = EXCLUDED.vipi,\n  vpis = EXCLUDED.vpis,\n  vcofins = EXCLUDED.vcofins,\n  vtottrib = EXCLUDED.vtottrib,\n  raw = EXCLUDED.raw;",
+          "options": {
+            "queryReplacement": "={{ JSON.stringify($input.all().map(i => i.json)) }}"
+          }
+        },
+        "id": "40c12c7b-f3e7-483d-bc63-03885dba0576",
+        "name": "Insert XML Docs (batch) (pj)",
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.5,
+        "position": [
+          5344,
+          2192
+        ],
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "operation": "executeQuery",
+          "query": "SET statement_timeout = '300s';\nSELECT audit_fiscal.fn_process_job('{{ $('Extract Function Call').first().json.args.job_id }}'::uuid);",
+          "options": {}
+        },
+        "type": "n8n-nodes-base.postgres",
+        "typeVersion": 2.6,
+        "position": [
+          4496,
+          1808
+        ],
+        "id": "94d96a3d-0d91-4582-8f80-5a751fca3530",
+        "name": "Execute a SQL query",
+        "credentials": {
+          "postgres": {
+            "id": "7GxdnACeZrnvaX5l",
+            "name": "Supabase"
+          }
+        }
+      },
+      {
+        "parameters": {},
+        "id": "0dd7ca8d-5ff2-4958-8a3a-44d7cd0bab3c",
+        "name": "Merge Docs+Eventos (pj)",
+        "type": "n8n-nodes-base.merge",
+        "typeVersion": 3.2,
+        "position": [
+          5648,
+          2064
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "b4a9897a-491d-4a31-9a8f-46df807d9491",
+                "leftValue": "={{ $json.headers['x-webhook-secret'] }}",
+                "rightValue": "<REDACTED_N8N_WEBHOOK_SECRET>",
+                "operator": {
+                  "type": "string",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          },
+          "options": {}
+        },
+        "id": "e5cd2ff0-6a55-4990-90f9-13255d2dda9b",
+        "name": "Auth Guard",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1856,
+          1136
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={ \"ok\": false, \"error\": \"unauthorized\" }",
+          "options": {
+            "responseCode": 401
+          }
+        },
+        "id": "4d03e96c-cdb3-492d-b3f0-faa4affeda0d",
+        "name": "Respond Unauthorized 401",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          2112,
+          1344
+        ]
+      }
+    ],
+    "connections": {
+      "List SPED in Storage (pj)": {
+        "main": [
+          [
+            {
+              "node": "Download SPED (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Download SPED (pj)": {
+        "main": [
+          [
+            {
+              "node": "Parse SPED (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Parse SPED (pj)": {
+        "main": [
+          [
+            {
+              "node": "Insert SPED Records (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Insert SPED Records (pj)": {
+        "main": [
+          [
+            {
+              "node": "List XMLs in Storage (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "List XMLs in Storage (pj)": {
+        "main": [
+          [
+            {
+              "node": "Loop in batches of 20 (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Download XML (pj)": {
+        "main": [
+          [
+            {
+              "node": "XML Parse (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "XML Parse (pj)": {
+        "main": [
+          [
+            {
+              "node": "Extract XML Fields (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Loop in batches of 20 (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Extract XML Fields (pj)": {
+        "main": [
+          [
+            {
+              "node": "É Evento? (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Loop in batches of ": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Download XML",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Webhook (Tool Call)": {
+        "main": [
+          [
+            {
+              "node": "Auth Guard",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Extract XML Fields": {
+        "main": [
+          [
+            {
+              "node": "Insert XML Docs (batch)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Insert XML Docs (batch)": {
+        "main": [
+          [
+            {
+              "node": "Loop in batches of ",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "XML Parse": {
+        "main": [
+          [
+            {
+              "node": "Extract XML Fields",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "1. create_audit_job": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "List SPED in Storage": {
+        "main": [
+          [
+            {
+              "node": "Download SPED",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "List XMLs in Storage": {
+        "main": [
+          [
+            {
+              "node": "Loop in batches of ",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Download SPED": {
+        "main": [
+          [
+            {
+              "node": "Parse SPED",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Parse SPED": {
+        "main": [
+          [
+            {
+              "node": "Insert SPED Records",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Download XML": {
+        "main": [
+          [
+            {
+              "node": "XML Parse",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Insert SPED Records": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "ingest_events_from_storage (stub)": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "5. get_job_summary": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Sanitize SQL": {
+        "main": [
+          [
+            {
+              "node": "SQL Validado?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "6. query_database": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "7. compare_documents_by_key": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "8. find_missing_documents": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "9. recalculate_apuration": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "10. validate_fiscal_rules": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "11. register_findings_bulk": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "12. generate_audit_report": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Extract Function Call": {
+        "main": [
+          [
+            {
+              "node": "Route by Function",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Route by Function": {
+        "main": [
+          [
+            {
+              "node": "1. create_audit_job",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "List SPED in Storage",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "List XMLs in Storage",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "ingest_events_from_storage (stub)",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "5. get_job_summary",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Sanitize SQL",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "7. compare_documents_by_key",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "8. find_missing_documents",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "9. recalculate_apuration",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "10. validate_fiscal_rules",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "11. register_findings_bulk",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "12. generate_audit_report",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "List SPED in Storage (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "List SPED in Storage (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond Unknown",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Loop in batches of 20 (pj)": {
+        "main": [
+          [
+            {
+              "node": "Execute a SQL query",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Download XML (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "SQL Validado?": {
+        "main": [
+          [
+            {
+              "node": "6. query_database",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Log Block",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log Block": {
+        "main": [
+          [
+            {
+              "node": "Build Block Result",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Build Block Result": {
+        "main": [
+          [
+            {
+              "node": "Respond to Webhook",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "É Evento? (pj)": {
+        "main": [
+          [
+            {
+              "node": "Insert XML Eventos (batch) (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Insert XML Docs (batch) (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Insert XML Eventos (batch) (pj)": {
+        "main": [
+          [
+            {
+              "node": "Merge Docs+Eventos (pj)",
+              "type": "main",
+              "index": 1
+            }
+          ]
+        ]
+      },
+      "Insert XML Docs (batch) (pj)": {
+        "main": [
+          [
+            {
+              "node": "Merge Docs+Eventos (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Execute a SQL query": {
+        "main": [
+          [
+            {
+              "node": "Respond process_job",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Merge Docs+Eventos (pj)": {
+        "main": [
+          [
+            {
+              "node": "Loop in batches of 20 (pj)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Auth Guard": {
+        "main": [
+          [
+            {
+              "node": "Extract Function Call",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond Unauthorized 401",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "authors": "T.I CENTRAL",
+    "name": null,
+    "description": null,
+    "autosaved": true,
+    "workflowPublishHistory": [
+      {
+        "createdAt": "2026-06-06T15:04:06.876Z",
+        "id": 67,
+        "workflowId": "caL9Lf2xygijbPzM",
+        "versionId": "727b4d5e-baca-48a1-9b5e-8027002228c6",
+        "event": "activated",
+        "userId": "b6eb6ef9-da2e-4014-80bf-0bbc78be6cfd"
+      }
+    ]
+  }
+}

@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { extractUserId, montarHeadersN8n, montarPayloadN8n, validarDispatch } from "./lib.ts";
 
 // ============================================================================
 // n8n-proxy v11
@@ -38,6 +39,9 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // Auth: Authorization: Bearer <jwt do supabase> obrigatório (verify_jwt=true).
 // Env vars:
 //   - N8N_WEBHOOK_URL (obrigatória): URL do webhook do n8n.
+//   - N8N_WEBHOOK_SECRET (recomendada): enviada como x-webhook-secret; o nó
+//     Webhook do n8n valida via Header Auth (impede chamadas diretas ao
+//     webhook por quem souber a URL).
 //   - ALLOWED_ORIGIN (opcional): CORS origin permitido. Default: "*".
 //   - DISPATCH_PEEK_MS (opcional): janela síncrona pra capturar erros
 //     imediatos. Default: 2500ms.
@@ -46,26 +50,15 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // ============================================================================
 
 const N8N_URL = Deno.env.get("N8N_WEBHOOK_URL") ?? "";
+const N8N_SECRET = Deno.env.get("N8N_WEBHOOK_SECRET") ?? "";
 const ALLOWED_ORIGIN = Deno.env.get("ALLOWED_ORIGIN") ?? "*";
 const PEEK_MS = Number(Deno.env.get("DISPATCH_PEEK_MS") ?? "2500");
-const HARD_TIMEOUT_MS = Number(
-  Deno.env.get("DISPATCH_HARD_TIMEOUT_MS") ?? "60000",
-);
-
-// Mapeia o `action` que o front manda → o `function_name` que o n8n espera.
-const ACTION_TO_FUNCTION: Record<string, string> = {
-  process_job: "process_job",
-  reprocess_job: "reprocess_job",
-};
-
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HARD_TIMEOUT_MS = Number(Deno.env.get("DISPATCH_HARD_TIMEOUT_MS") ?? "60000");
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
   "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -76,35 +69,16 @@ function json(status: number, body: unknown): Response {
   });
 }
 
-// Extrai o sub do JWT (sem validar assinatura — borda já validou).
-function extractUserId(authHeader: string | null): string | null {
-  if (!authHeader) return null;
-  try {
-    const token = authHeader.replace(/^Bearer\s+/i, "");
-    const parts = token.split(".");
-    if (parts.length !== 3) return null;
-    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-    const payload = JSON.parse(atob(padded));
-    return typeof payload.sub === "string" ? payload.sub : null;
-  } catch {
-    return null;
-  }
-}
-
 // Resultado do fetch encapsulado pra poder ser passado pelo Promise.race.
 type FetchOutcome =
   | { kind: "response"; status: number; ok: boolean; text: string }
   | { kind: "exception"; message: string };
 
-async function dispatchToN8n(
-  payload: unknown,
-  ctrl: AbortController,
-): Promise<FetchOutcome> {
+async function dispatchToN8n(payload: unknown, ctrl: AbortController): Promise<FetchOutcome> {
   try {
     const r = await fetch(N8N_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: montarHeadersN8n(N8N_SECRET),
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
@@ -139,35 +113,24 @@ Deno.serve(async (req: Request) => {
     return json(400, { ok: false, error: "Body deve ser JSON válido" });
   }
 
-  const action = body?.action as string | undefined;
-  const job_id = body?.job_id as string | undefined;
-
-  const allowedActions = Object.keys(ACTION_TO_FUNCTION);
-  if (!action || !allowedActions.includes(action)) {
-    return json(400, {
-      ok: false,
-      error: `action inválida. Permitidas: ${allowedActions.join(", ")}`,
-    });
+  const validacao = validarDispatch(body);
+  if (!validacao.ok) {
+    return json(400, { ok: false, error: validacao.error });
   }
-  if (typeof job_id !== "string" || !UUID_RE.test(job_id)) {
-    return json(400, { ok: false, error: "job_id deve ser UUID válido" });
-  }
+  const { action, jobId: job_id, functionName } = validacao;
 
   const userId = extractUserId(req.headers.get("Authorization"));
   const requestedAt = new Date().toISOString();
   const toolCallId = crypto.randomUUID();
-  const functionName = ACTION_TO_FUNCTION[action];
 
   // Payload no formato que o node "Extract Function Call" do n8n espera.
-  const upstreamPayload = {
-    function_name: functionName,
-    args: {
-      job_id,
-      requested_by: userId,
-      requested_at: requestedAt,
-    },
-    tool_call_id: toolCallId,
-  };
+  const upstreamPayload = montarPayloadN8n({
+    functionName,
+    jobId: job_id,
+    userId,
+    requestedAt,
+    toolCallId,
+  });
 
   // Hard-timeout absoluto do fetch (vale tanto pra peek quanto pra background)
   const ctrl = new AbortController();
@@ -314,8 +277,7 @@ Deno.serve(async (req: Request) => {
     function_name: functionName,
     job_id,
     tool_call_id: toolCallId,
-    message:
-      "Processamento iniciado no n8n. Acompanhe via audit_fiscal.jobs.status.",
+    message: "Processamento iniciado no n8n. Acompanhe via audit_fiscal.jobs.status.",
     requested_at: requestedAt,
   });
 });
