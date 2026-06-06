@@ -4,6 +4,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
+import { deveNotificarNovoCadastro, isUuid } from "./lib.ts";
 
 const supabaseAdmin = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -59,7 +60,12 @@ async function enviarEmail(to: string | string[], subject: string, html: string)
     throw new Error("smtp");
   }
   const client = new SMTPClient({
-    connection: { hostname: host, port, tls: port === 465, auth: { username: user, password: pass } },
+    connection: {
+      hostname: host,
+      port,
+      tls: port === 465,
+      auth: { username: user, password: pass },
+    },
   });
   try {
     await client.send({ from, to, subject, content: "auto", html });
@@ -85,14 +91,26 @@ Deno.serve(async (req: Request) => {
   try {
     // ── Notifica admins sobre novo cadastro (chamado pelo frontend após o signup) ──
     if (action === "novo_cadastro") {
-      if (!/^[0-9a-fA-F-]{36}$/.test(userId)) return json({ ok: false, erro: "Cadastro inválido." }, 400);
+      if (!isUuid(userId)) return json({ ok: false, erro: "Cadastro inválido." }, 400);
       const { data: perfil } = await supabaseAdmin
         .from("profiles")
-        .select("email, nome, status")
+        .select("email, nome, status, notificado_em")
         .eq("id", userId)
-        .eq("status", "pendente")
         .maybeSingle();
-      if (!perfil) return json({ ok: true }); // não revela existência
+      // Anti-replay: só pendente e ainda não notificado. Não revela existência.
+      if (!deveNotificarNovoCadastro(perfil)) return json({ ok: true });
+
+      // Claim atômico: marca notificado_em só se ainda for null. Se outra
+      // chamada simultânea já marcou, `claimed` vem vazio e abortamos (evita
+      // flood por requests concorrentes).
+      const { data: claimed } = await supabaseAdmin
+        .from("profiles")
+        .update({ notificado_em: new Date().toISOString() })
+        .eq("id", userId)
+        .is("notificado_em", null)
+        .select("email, nome")
+        .maybeSingle();
+      if (!claimed) return json({ ok: true });
 
       const { data: admins } = await supabaseAdmin
         .from("profiles")
@@ -102,12 +120,18 @@ Deno.serve(async (req: Request) => {
       const destinos = (admins ?? []).map((a) => a.email);
       if (destinos.length) {
         const link = origin ? `${origin}/admin/usuarios` : "";
-        await enviarEmail(
-          destinos,
-          "Audit Fiscal — Novo cadastro aguardando aprovação",
-          `<p>O usuário <b>${perfil.nome ?? perfil.email}</b> (${perfil.email}) se cadastrou no <b>Audit Fiscal</b> e aguarda aprovação.</p>` +
-            (link ? `<p><a href="${link}">Abrir painel de usuários</a></p>` : ""),
-        );
+        try {
+          await enviarEmail(
+            destinos,
+            "Audit Fiscal — Novo cadastro aguardando aprovação",
+            `<p>O usuário <b>${claimed.nome ?? claimed.email}</b> (${claimed.email}) se cadastrou no <b>Audit Fiscal</b> e aguarda aprovação.</p>` +
+              (link ? `<p><a href="${link}">Abrir painel de usuários</a></p>` : ""),
+          );
+        } catch (e) {
+          // Reverte o claim para permitir nova tentativa (não "come" a notificação).
+          await supabaseAdmin.from("profiles").update({ notificado_em: null }).eq("id", userId);
+          throw e;
+        }
       }
       return json({ ok: true });
     }
@@ -115,7 +139,7 @@ Deno.serve(async (req: Request) => {
     // ── Ações administrativas (exigem admin aprovado) ──
     const admin = await adminDoRequest(req);
     if (!admin) return json({ ok: false, erro: "Acesso negado." }, 403);
-    if (!/^[0-9a-fA-F-]{36}$/.test(userId)) return json({ ok: false, erro: "Usuário inválido." }, 400);
+    if (!isUuid(userId)) return json({ ok: false, erro: "Usuário inválido." }, 400);
 
     const { data: alvo } = await supabaseAdmin
       .from("profiles")
@@ -141,7 +165,8 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === "rejeitar") {
-      if (alvo.role === "admin") return json({ ok: false, erro: "Não é possível rejeitar um administrador." }, 400);
+      if (alvo.role === "admin")
+        return json({ ok: false, erro: "Não é possível rejeitar um administrador." }, 400);
       await supabaseAdmin.from("profiles").update({ status: "rejeitado" }).eq("id", userId);
       try {
         await enviarEmail(
@@ -158,8 +183,10 @@ Deno.serve(async (req: Request) => {
 
     if (action === "definir_role") {
       const role = String(b?.role ?? "");
-      if (!["admin", "user"].includes(role)) return json({ ok: false, erro: "Papel inválido." }, 400);
-      if (alvo.id === admin.id) return json({ ok: false, erro: "Você não pode alterar o próprio papel." }, 400);
+      if (!["admin", "user"].includes(role))
+        return json({ ok: false, erro: "Papel inválido." }, 400);
+      if (alvo.id === admin.id)
+        return json({ ok: false, erro: "Você não pode alterar o próprio papel." }, 400);
       await supabaseAdmin.from("profiles").update({ role }).eq("id", userId);
       return json({ ok: true });
     }
